@@ -1,0 +1,534 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { assessFrame, frameDiff, toGray, HAND_SKIN_MIN, SHARP_MIN, STILL_MAX } from "../lib/palm/frameDetect";
+import { OUTLINE } from "./PalmChart";
+import { isNativeApp, setNativeTorch } from "../lib/palm/nativeTorch";
+
+/* Live in-page camera with automatic capture (Adam, 2026-11-08).
+ *
+ * WHY IN-PAGE: the old flow sent the user to the phone's camera
+ * app, and Android kept discarding the browser tab while the
+ * camera was in front — the page refreshed on return and the
+ * photo was lost. This camera never leaves the page, so there is
+ * nothing to lose. There is no shutter button and nothing to
+ * submit: the camera watches its own frames and takes the photo
+ * itself the moment a hand fills the frame, sharp and still —
+ * then the parent moves on (flip the hand / cast the reading).
+ *
+ * FLASH: the torch is switched on as soon as the camera starts,
+ * where the device exposes one (Android Chrome does; iPhones
+ * don't offer a torch to web pages, and there the capture simply
+ * runs without it).
+ *
+ * NO VIEWFINDER (Adam, 2026-11-08, later): he did not like the
+ * camera view, so there isn't one. The video element runs
+ * invisibly (2px, transparent) purely as the frame source for
+ * the detector and the shutter. In its place the stage shows
+ * the gold guide as a picture, and the status line COACHES in
+ * words from the detector's own numbers — hand not seen, hand
+ * seen but far, too close, moving, sharpening — and the photo
+ * still takes itself. A short vibration marks the capture.
+ *
+ * BLACK-BOX GUARD: the earlier live-video attempt showed a black
+ * box on the user's phone. If the frames stay black for ~4
+ * seconds the camera is declared dead and the parent offers the
+ * photo-file fallback instead of stranding the user. */
+
+type Status = "starting" | "seeking" | "aligning" | "holding" | "captured" | "blocked";
+
+const SAMPLE_W = 192, SAMPLE_H = 144;
+const HOLD_MS = 850;
+
+export type CaptureKind = "front" | "back" | "palmClose" | "fingersClose";
+
+/* Per-shot tuning (Adam, 2026-11-08: the close-ups joined the
+ * sitting and the auto-capture). A palm close-up fills the frame
+ * with skin; a fingertip row fills less of it; the guides differ
+ * to match what the user is aiming at. */
+const KIND_CFG: Record<CaptureKind, { skinMin: number; guide: "hand" | "box" | "fingers"; seek: string; fit: "hand" | "fill" | "row"; sharpMin: number; stillMax: number }> = {
+  front: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Hold your palm up to the camera…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
+  back: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Back of your hand to the camera…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
+  /* A palm close-up is mostly smooth skin: its Laplacian
+     sharpness runs far below a whole hand's finger edges, so
+     the whole-hand threshold starved this shot (Adam,
+     2026-11-29: the second photo never took). */
+  palmClose: { skinMin: 0.42, guide: "box", seek: "Move in close — fill the frame with the center of your palm…", fit: "fill", sharpMin: 14, stillMax: 18 },
+  fingersClose: { skinMin: 0.27, guide: "fingers", seek: "Fingertips in a row along the top of the frame, palm side facing you…", fit: "row", sharpMin: 18, stillMax: 20 },
+};
+
+export default function LiveCapture({
+  kind,
+  side,
+  onCapture,
+  onFallback,
+  onRestart,
+}: {
+  kind: CaptureKind;
+  side?: "left" | "right";
+  onCapture: (dataUrl: string) => void;
+  onFallback: () => void;
+  onRestart?: () => void;
+}) {
+  const cfg = KIND_CFG[kind];
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const loopRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const doneRef = useRef(false);
+  const [status, setStatus] = useState<Status>("starting");
+  const statusRef = useRef<Status>("starting");
+  const [progress, setProgress] = useState(0);
+  const [flash, setFlash] = useState<"on" | "na" | "wait">("wait");
+  const torchRef = useRef<{ tries: number; done: boolean; nativeFails: number; nativeDead: boolean }>({ tries: 0, done: false, nativeFails: 0, nativeDead: false });
+  const [coach, setCoachState] = useState("");
+  const coachRef = useRef("");
+  function setCoach(t: string) {
+    if (coachRef.current !== t) { coachRef.current = t; setCoachState(t); }
+  }
+  const [blockedMsg, setBlockedMsg] = useState("");
+  /* Fingertip guide placement (Adam, 2026-11-30): the finger
+     outlines appear only while fingertips are in view, sit at
+     the bottom when the fingertips are too low (coach up), at
+     the top when they are too high (coach down), and turn
+     solid as the row comes into focus. */
+  const [fingerGuide, setFingerGuideState] = useState<{ visible: boolean; y: number; focused: boolean }>({ visible: false, y: 30, focused: false });
+  const fingerGuideRef = useRef("");
+  function setFingerGuide(g: { visible: boolean; y: number; focused: boolean }) {
+    const key = `${g.visible}|${g.y}|${g.focused}`;
+    if (fingerGuideRef.current !== key) { fingerGuideRef.current = key; setFingerGuideState(g); }
+  }
+  /* The outline displays only while a hand is in view (Adam,
+     2026-11-30) — no hand, no outline; the coaching words
+     still say what to do. */
+  const [guideVisible, setGuideVisibleState] = useState(false);
+  const guideVisibleRef = useRef(false);
+  function setGuideVisible(v: boolean) {
+    if (guideVisibleRef.current !== v) { guideVisibleRef.current = v; setGuideVisibleState(v); }
+  }
+
+  function setStatusBoth(s: Status) {
+    statusRef.current = s;
+    setStatus(s);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    const prevGray = { current: null as Float32Array | null };
+    const holdStart = { current: 0 };
+    /* Hand-entry tracking (Adam, 2026-11-09): how small the
+       skin blob started this step, and whether it has GROWN
+       into the frame — a hand arriving. A scene that was
+       already "hand-shaped" when the camera opened gets the
+       longer, more suspicious hold below. */
+    const minComp = { current: Infinity };
+    const grew = { current: false };
+    /* Camera controls (Adam, 2026-11-09): the zoom range this
+       phone actually offers, the zoom currently set, and the
+       merged advanced-constraint set (see applyCam). */
+    const zoomCapsRef = { current: null as { min: number; max: number; step: number } | null };
+    const zoomRef = { current: 1 };
+    const camAdvRef = { current: {} as Record<string, unknown> };
+    const tickN = { current: 0 };
+    const handSince = { current: 0 };
+    const blackFrames = { current: 0 };
+    const sample = document.createElement("canvas");
+    sample.width = SAMPLE_W; sample.height = SAMPLE_H;
+    const sctx = sample.getContext("2d", { willReadFrequently: true })!;
+
+    function stopLoop() {
+      if (loopRef.current) { clearInterval(loopRef.current); loopRef.current = null; }
+    }
+
+    /* One doorway for every camera control (Adam, 2026-11-09):
+       applyConstraints REPLACES the whole constraint set, so
+       torch, zoom and focus must travel together — setting one
+       on its own quietly undoes the others. Everything merges
+       into a single advanced set that is re-sent whole. */
+    async function applyCam(patch: Record<string, unknown>) {
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (!track?.applyConstraints) return;
+      camAdvRef.current = { ...camAdvRef.current, ...patch };
+      try {
+        await track.applyConstraints({ advanced: [camAdvRef.current] } as unknown as MediaTrackConstraints);
+      } catch { /* camera controls are best-effort on every phone */ }
+    }
+
+    function capture() {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      /* The torch stays ON through the shot (Adam, 2026-11-30:
+         the captured palm looked unlit though the flash was
+         enabled — the torch was being doused here, before the
+         photo was taken). It goes off after the image exists. */
+      stopLoop();
+      const video = videoRef.current;
+      if (!video || !video.videoWidth) { setStatusBoth("blocked"); setBlockedMsg("The camera picture never arrived."); return; }
+      void (async () => {
+        /* The shot itself at the camera's full still resolution
+           where the phone offers a still-photo path (Adam,
+           2026-11-09): the video stream is for aiming and
+           detection; a grabbed video frame is the fallback,
+           not the standard. */
+        let url: string | null = null;
+        try {
+          const track = streamRef.current?.getVideoTracks()[0];
+          const IC = (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => { takePhoto: (s?: { fillLightMode?: string }) => Promise<Blob> } }).ImageCapture;
+          if (track && IC) {
+            /* Ask the still capture for flash light explicitly:
+               on some phones a bare takePhoto() runs with the
+               fill light off even while the video torch is on,
+               which is how a lit viewfinder produced a dark
+               photo (Adam, 2026-11-30). */
+            const blob = await new IC(track).takePhoto({ fillLightMode: "flash" }).catch(() => new IC(track).takePhoto());
+            const bmp = await createImageBitmap(blob);
+            const sc = Math.min(1, 2560 / Math.max(bmp.width, bmp.height));
+            const pc = document.createElement("canvas");
+            pc.width = Math.round(bmp.width * sc); pc.height = Math.round(bmp.height * sc);
+            pc.getContext("2d")!.drawImage(bmp, 0, 0, pc.width, pc.height);
+            url = pc.toDataURL("image/jpeg", 0.92);
+          }
+        } catch { url = null; }
+        if (!url) {
+          const vw = video.videoWidth, vh = video.videoHeight;
+          const scale = Math.min(1, 1920 / Math.max(vw, vh));
+          const c = document.createElement("canvas");
+          c.width = Math.round(vw * scale); c.height = Math.round(vh * scale);
+          c.getContext("2d")!.drawImage(video, 0, 0, c.width, c.height);
+          url = c.toDataURL("image/jpeg", 0.92);
+        }
+        void setNativeTorch(false);
+        try { navigator.vibrate?.(60); } catch { /* a tap on the wrist, where supported */ }
+        setStatusBoth("captured");
+        /* Let the "Got it" frame land, then hand the photo up. */
+        setTimeout(() => { if (!cancelled) onCapture(url!); }, 750);
+      })();
+    }
+
+    /* Flash on, persistently (Adam's phone, 2026-11-08: the
+       one-shot attempt at start silently failed there). Some
+       devices only accept the torch once frames are flowing, and
+       some hand back the FRONT camera first — so: swap to the
+       back camera when needed, apply at start, and keep retrying
+       from the frame loop until it takes or ~5s of tries say the
+       camera has no torch to give. */
+    async function tryTorch() {
+      if (torchRef.current.done) return;
+      /* Inside the native app, light the torch directly through
+         the phone itself — the control the browser would not
+         give. Two native rejections and we stop asking it. */
+      if (isNativeApp() && !torchRef.current.nativeDead) {
+        const ok = await setNativeTorch(true);
+        if (ok) { torchRef.current.done = true; setFlash("on"); return; }
+        torchRef.current.nativeFails++;
+        if (torchRef.current.nativeFails >= 2) torchRef.current.nativeDead = true;
+      }
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (!track) return;
+      try {
+        const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
+        if (!caps.torch) return;
+        await applyCam({ torch: true });
+        torchRef.current.done = true;
+        setFlash("on");
+      } catch { /* the frame loop retries */ }
+    }
+
+    function tick() {
+      const video = videoRef.current;
+      if (!video || doneRef.current) return;
+      if (video.readyState < 2 || !video.videoWidth) return;
+      /* Cover-fit the frame into the sample canvas. */
+      const vr = video.videoWidth / video.videoHeight, sr = SAMPLE_W / SAMPLE_H;
+      let sw = video.videoWidth, sh = video.videoHeight, sx = 0, sy = 0;
+      if (vr > sr) { sw = sh * sr; sx = (video.videoWidth - sw) / 2; } else { sh = sw / sr; sy = (video.videoHeight - sh) / 2; }
+      sctx.drawImage(video, sx, sy, sw, sh, 0, 0, SAMPLE_W, SAMPLE_H);
+      const img = sctx.getImageData(0, 0, SAMPLE_W, SAMPLE_H);
+      const a = assessFrame(img.data, SAMPLE_W, SAMPLE_H);
+      if (a.black) {
+        blackFrames.current++;
+        if (blackFrames.current > 25) {
+          stopLoop();
+          setBlockedMsg("The camera picture isn't coming through on this phone.");
+          setStatusBoth("blocked");
+        }
+        return;
+      }
+      blackFrames.current = 0;
+      if (!torchRef.current.done) {
+        torchRef.current.tries++;
+        if (torchRef.current.tries % 6 === 0) void tryTorch();
+        if (torchRef.current.tries > 30) setFlash((f) => (f === "on" ? f : "na"));
+      }
+      const gray = toGray(img.data, SAMPLE_W * SAMPLE_H);
+      const diff = prevGray.current ? frameDiff(gray, prevGray.current) : 999;
+      prevGray.current = gray;
+      /* A hand is one connected, hand-shaped region that did
+         not simply fill the whole frame like a surface (Adam,
+         2026-11-09: the app claimed a hand in an empty frame —
+         skin-toned wood and walls pass a raw skin-share test). */
+      if (a.compFrac < minComp.current) minComp.current = a.compFrac;
+      if (a.compFrac - minComp.current >= 0.06) grew.current = true;
+      /* Auto-zoom to fit (Adam, 2026-11-09): where the phone
+         offers zoom, the camera — not the user's arm — does the
+         fitting: the whole hand inside the frame for the wide
+         shots, the palm overflowing it for the palm close-up,
+         the fingertip row spanning it for the finger shot.
+         Small, throttled steps with a deadband, so it settles
+         instead of hunting. */
+      tickN.current++;
+      const zc = zoomCapsRef.current;
+      if (zc && tickN.current % 3 === 0 && a.compShare >= 0.5 && a.compFrac >= 0.05 && a.compW > 0.05) {
+        const ratio = cfg.fit === "fill"
+          ? 1.3 / a.compW
+          : cfg.fit === "row"
+            ? 1.04 / a.compW
+            : Math.min(0.92 / a.compW, 0.9 / Math.max(0.05, a.compH));
+        let zt = Math.min(zc.max, Math.max(zc.min, zoomRef.current * ratio));
+        zt = Math.min(zoomRef.current * 1.35, Math.max(zoomRef.current / 1.35, zt));
+        if (zc.step > 0) zt = Math.round(zt / zc.step) * zc.step;
+        if (Math.abs(zt / zoomRef.current - 1) > 0.1) {
+          zoomRef.current = zt;
+          void applyCam({ zoom: zt });
+        }
+      }
+      const aspectOk = a.compAspect >= 0.35 && a.compAspect <= 2.4;
+      const centroidOk = a.compCx >= 0.16 && a.compCx <= 0.84 && a.compCy >= 0.12 && a.compCy <= 0.9;
+      const solidSurface = (kind === "front" || kind === "back") && a.compFullFrame && a.compFill >= 0.93 && a.compFrac >= 0.9;
+      /* Four fingertips are four separate skin blobs, not one
+         hand-shaped region: the largest-blob share and span
+         gates that suit a whole hand can never pass here
+         (Adam, 2026-11-29: the fingertip photo never took).
+         This shot is judged on total skin crowding the top
+         band instead. */
+      const baseHand = kind === "fingersClose"
+        ? a.skinFrac >= cfg.skinMin && a.skinTop >= 0.4 && a.compFrac >= 0.08
+        : a.compFrac >= cfg.skinMin && a.compShare >= 0.55 && aspectOk && centroidOk && !solidSurface;
+      /* "Close" is a span, not a share (Adam, 2026-11-09: the
+         close-ups fired with the hand far away — a distant hand
+         plus its forearm makes plenty of skin pixels while the
+         palm itself stays small). The palm close-up needs the
+         hand WIDER than the frame's middle; the fingertip shot
+         needs fingertips crowding the top band. These are judged
+         in the current (possibly zoomed) view, so once the zoom
+         has fitted the hand, close is simply true. */
+      const closeEnough = kind === "palmClose"
+        ? a.compW >= 0.8 && a.compFrac >= 0.45
+        : kind === "fingersClose"
+          ? a.skinTop >= 0.48 && a.skinFrac >= 0.3 && a.compTop <= 0.15
+          : true;
+      const hasHand = baseHand && closeEnough;
+      setGuideVisible(a.skinFrac >= 0.05 && a.compFrac >= 0.02);
+      const ready = hasHand && a.sharpness >= cfg.sharpMin && diff <= cfg.stillMax;
+      if (kind === "fingersClose") {
+        const inView = a.skinFrac >= 0.05 && a.skinTopY < 0.72;
+        const tooLow = inView && (a.skinTopY > 0.3 || a.skinCy > 0.46);
+        const tooHigh = inView && !tooLow && a.skinTopY <= 0.015 && a.skinCy < 0.24;
+        setFingerGuide({
+          visible: inView,
+          y: tooLow ? 178 : tooHigh ? 6 : 30,
+          focused: inView && !tooLow && !tooHigh && a.sharpness >= cfg.sharpMin * 0.7,
+        });
+      }
+      /* Never strand a step: a hand held in place for seven
+         seconds gets its photo even if the sharpness or
+         stillness gate keeps missing — the analysis is
+         fail-soft, a stuck camera is not. */
+      if (hasHand) { if (!handSince.current) handSince.current = performance.now(); }
+      else handSince.current = 0;
+      if (!ready && hasHand && diff <= 40 && handSince.current && performance.now() - handSince.current > 7000) capture();
+      if (ready) {
+        if (!holdStart.current) holdStart.current = performance.now();
+        const holdMs = grew.current ? HOLD_MS : 2200;
+        const p = Math.min(1, (performance.now() - holdStart.current) / holdMs);
+        setProgress(p);
+        if (statusRef.current !== "holding") setStatusBoth("holding");
+        if (p >= 1) capture();
+      } else {
+        holdStart.current = 0;
+        setProgress(0);
+        const s: Status = hasHand ? "aligning" : "seeking";
+        if (statusRef.current !== s) setStatusBoth(s);
+        /* The coaching line — the detector's numbers in words,
+           since there is no picture to aim by. */
+        if ((kind === "front" || kind === "back") && a.skinFrac >= 0.97) setCoach("Too close — back out a touch…");
+        else if (kind === "fingersClose" && a.skinFrac >= 0.05 && (a.skinTopY > 0.3 || a.skinCy > 0.46)) setCoach("Move your fingertips up — tips along the top of the frame…");
+        else if (kind === "fingersClose" && a.skinFrac >= 0.05 && a.skinTopY <= 0.015 && a.skinCy < 0.24) setCoach("Move your fingertips down a touch — keep the tips inside the frame…");
+        else if (baseHand && !closeEnough) {
+          if (zoomCapsRef.current && zoomRef.current < zoomCapsRef.current.max * 0.97)
+            setCoach("Hold it there — zooming in to fit your hand…");
+          else if (kind === "palmClose") setCoach("Closer — your palm should fill the whole frame, edge to edge…");
+          else setCoach("Closer — fingertips big, across the top of the frame…");
+        }
+        else if (kind === "fingersClose" && a.skinFrac >= 0.05) setCoach("Fingertips in a row along the top, palm side to the camera — tips big in the frame…");
+        else if (!hasHand && a.skinFrac >= cfg.skinMin) setCoach("I can see skin tones, but no hand — hold your palm up flat to the camera…");
+        else if (!hasHand && a.skinFrac >= 0.05) setCoach("Your hand's there — bring it closer, so it fills more of the frame…");
+        else if (!hasHand) setCoach(cfg.seek);
+        else if (diff > cfg.stillMax) setCoach("There's your hand — hold it still…");
+        else setCoach("There's your hand — hold it right there while it comes into focus…");
+      }
+    }
+
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("nocamera");
+        let stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+          audio: false,
+        });
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        /* The torch lives on the back camera. If the browser
+           handed over the front one, ask once more, exactly —
+           and only give up the first stream once the back one
+           is actually in hand. */
+        try {
+          const st = stream.getVideoTracks()[0]?.getSettings?.() as { facingMode?: string } | undefined;
+          if (st?.facingMode === "user") {
+            const back = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { exact: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+              audio: false,
+            }).catch(() => null);
+            if (back) { stream.getTracks().forEach((t) => t.stop()); stream = back; }
+          }
+        } catch { /* keep the first stream */ }
+        /* Close-ups want the macro lens (Adam, 2026-11-30: the
+           fingertip ridges weren't resolving). Where the phone
+           exposes its lenses as separate cameras, pick the one
+           labelled macro, else the back camera that focuses
+           closest. Phones that expose one back stream simply
+           keep it — the lens choice is then the maker's. */
+        if (kind === "palmClose" || kind === "fingersClose") {
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const cams = devices.filter((d) => d.kind === "videoinput" && !/front|user|face/i.test(d.label || ""));
+            const curId = (stream.getVideoTracks()[0]?.getSettings?.() as { deviceId?: string } | undefined)?.deviceId;
+            let pick: string | null = cams.find((d) => /macro/i.test(d.label || ""))?.deviceId ?? null;
+            if (!pick && cams.length > 1) {
+              let bestMin = Infinity;
+              for (const d of cams.slice(0, 4)) {
+                if (cancelled) break;
+                const probe = await navigator.mediaDevices.getUserMedia({
+                  video: { deviceId: { exact: d.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } },
+                  audio: false,
+                }).catch(() => null);
+                if (!probe) continue;
+                const caps = (probe.getVideoTracks()[0]?.getCapabilities?.() ?? {}) as { focusDistance?: { min: number } };
+                const min = caps.focusDistance?.min;
+                probe.getTracks().forEach((t) => t.stop());
+                if (typeof min === "number" && min < bestMin) { bestMin = min; pick = d.deviceId; }
+              }
+            }
+            if (pick && pick !== curId) {
+              const macro = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: pick }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+                audio: false,
+              }).catch(() => null);
+              if (macro) { stream.getTracks().forEach((t) => t.stop()); stream = macro; }
+            }
+          } catch { /* keep the current stream */ }
+        }
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        /* Flash on from the start; the frame loop keeps
+           retrying if this first attempt doesn't take. */
+        void tryTorch();
+        /* What will this camera let us control? (Adam, 2026-11-09:
+           zoom to fit the hand in the frame, the closest focus it
+           offers for the close-up steps.) Everything is read live
+           and used only when offered — a phone that exposes none
+           of it simply runs as before. */
+        try {
+          const track = stream.getVideoTracks()[0];
+          const caps = (track?.getCapabilities?.() ?? {}) as {
+            zoom?: { min: number; max: number; step?: number };
+            focusDistance?: { min: number };
+            focusMode?: string[];
+          };
+          if (caps.zoom && caps.zoom.max > caps.zoom.min)
+            zoomCapsRef.current = { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0 };
+          /* Continuous focus for every shot: forcing the
+             minimum manual focus distance for the close-ups
+             left a normally-held palm blurred, and the
+             sharpness gate then never passed. */
+          if (caps.focusMode?.includes("continuous"))
+            void applyCam({ focusMode: "continuous" });
+        } catch { /* controls are optional */ }
+        if (!cancelled) {
+          setStatusBoth("seeking");
+          loopRef.current = setInterval(tick, 160);
+        }
+      } catch {
+        if (!cancelled) {
+          setBlockedMsg("The camera couldn't be started — it may be blocked or in use by another app.");
+          setStatusBoth("blocked");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      void setNativeTorch(false);
+      stopLoop();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const statusText: Record<Status, string> = {
+    starting: "Starting the camera…",
+    seeking: coach || cfg.seek,
+    aligning: coach || "There's your hand — hold it steady and let it come into focus…",
+    holding: "Hold still…",
+    captured: "Got it.",
+    blocked: blockedMsg,
+  };
+
+  return (
+    <div className="livecap">
+      <div className={`livecap-view st-${status}`}>
+        <video ref={videoRef} className="livecap-video" playsInline muted autoPlay aria-hidden="true" tabIndex={-1} />
+        {status === "captured"
+          ? <div className="livecap-check" aria-hidden="true">✓</div>
+          : (
+            <svg className="livecap-guide" viewBox="0 0 320 400" aria-hidden="true">
+              {cfg.guide === "hand" && guideVisible && (
+                <g transform={side === "right" ? "translate(320 0) scale(-1 1)" : undefined}>
+                  <path d={OUTLINE} fill="none" strokeWidth="3" strokeDasharray="10 8" />
+                </g>
+              )}
+              {cfg.guide === "box" && guideVisible && <rect x="26" y="34" width="268" height="332" rx="20" fill="none" strokeWidth="3" strokeDasharray="10 8" />}
+              {cfg.guide === "fingers" && fingerGuide.visible && [24, 96, 168, 240].map((x) => (
+                <rect key={x} x={x} y={fingerGuide.y} width="52" height="190" rx="26" fill="none" strokeWidth={fingerGuide.focused ? 4 : 3} strokeDasharray={fingerGuide.focused ? undefined : "10 8"} />
+              ))}
+            </svg>
+          )}
+        {status === "captured" && <div className="livecap-flash" aria-hidden="true" />}
+        <div className="livecap-badges">
+          {flash === "on" && <span className="livecap-badge">⚡ Flash on</span>}
+          {flash === "na" && <span className="livecap-badge">Flash unavailable on this camera</span>}
+          {status === "holding" && <span className="livecap-badge">Taking the photo…</span>}
+          {status === "captured" && <span className="livecap-badge">✓ Got it</span>}
+        </div>
+        {/* The coaching details sit in the centre of the hand
+            outline itself (Adam, 2026-11-30): move closer,
+            back out, hold still — read where the hand goes. */}
+        {status !== "captured" && <p className="livecap-status livecap-center-status" aria-live="polite">{statusText[status]}</p>}
+      </div>
+      <div className="livecap-progress" aria-hidden="true"><span style={{ width: `${Math.round(progress * 100)}%` }} /></div>
+      {status === "blocked" ? (
+        <div className="cam-actions">
+          <button type="button" className="btn primary" onClick={onFallback}>Use a photo instead</button>
+          {onRestart && <button type="button" className="btn" onClick={onRestart}>Start over</button>}
+        </div>
+      ) : (
+        <div className="cam-actions" style={{ marginTop: 10 }}>
+          {onRestart && <button type="button" className="btn" onClick={onRestart}>Start over</button>}
+          <button type="button" className="btn" onClick={onFallback}>Use a photo instead</button>
+        </div>
+      )}
+    </div>
+  );
+}
