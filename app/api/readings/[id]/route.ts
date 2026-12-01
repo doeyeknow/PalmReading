@@ -15,10 +15,13 @@ import {
 const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount`;
 
 /** The other palm of this one reading (Adam, 2026-12-01:
- *  one reading for both palms). Ownership of the pair must
- *  be proven the same way as the main row: the signed-in
- *  owner's opposite-side reading, or a guest pair whose
- *  claim token the caller supplies. */
+ *  one reading for both palms). The pair must be named
+ *  explicitly by the caller (the device's own hand pairing)
+ *  and ownership proven the same way as the main row: the
+ *  signed-in owner's row, or a guest pair whose claim token
+ *  the caller supplies. Never inferred from other readings
+ *  in the account — that leaked one hand's unlock onto
+ *  unrelated readings. */
 async function resolvePair(
   req: NextRequest,
   row: PalmReadingRow,
@@ -26,18 +29,20 @@ async function resolvePair(
 ): Promise<{ unlocked: boolean; basic: boolean; pairId: string } | null> {
   const side = handSideOfRow(row);
   if (!side) return null;
+  const pairId = req.nextUrl.searchParams.get("pair") ?? "";
+  if (!pairId || pairId === row.reading_id) return null;
   const flags = (r: PalmReadingRow) => ({ unlocked: r.unlocked === true, basic: r.basic === true, pairId: r.reading_id });
   if (userId) {
     const owned = await query<PalmReadingRow>(
-      `SELECT ${ROW_COLS} FROM palm_readings WHERE user_id = $1 AND reading_id <> $2 ORDER BY created_at DESC LIMIT 12`,
-      [userId, row.reading_id],
+      `SELECT ${ROW_COLS} FROM palm_readings WHERE user_id = $1 AND reading_id = $2`,
+      [userId, pairId],
     );
-    const pair = owned.find((r) => handSideOfRow(r) && handSideOfRow(r) !== side);
-    return pair ? flags(pair) : null;
+    const pair = owned[0];
+    if (!pair || handSideOfRow(pair) === side || !handSideOfRow(pair)) return null;
+    return flags(pair);
   }
-  const pairId = req.nextUrl.searchParams.get("pair") ?? "";
   const pairClaim = req.nextUrl.searchParams.get("pairClaim") ?? "";
-  if (!pairId || !pairClaim || pairId === row.reading_id) return null;
+  if (!pairClaim) return null;
   const guest = await query<PalmReadingRow>(
     `SELECT ${ROW_COLS} FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
     [pairId, hashClaimToken(pairClaim)],

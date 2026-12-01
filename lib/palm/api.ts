@@ -104,7 +104,10 @@ export async function fetchReading(id: string): Promise<ServerReading> {
   const pair = pairFor(id);
   const params = new URLSearchParams();
   if (claim) params.set("claim", claim);
-  if (pair?.pairClaim) { params.set("pair", pair.pairId); params.set("pairClaim", pair.pairClaim); }
+  if (pair) {
+    params.set("pair", pair.pairId);
+    if (pair.pairClaim) params.set("pairClaim", pair.pairClaim);
+  }
   const q = params.toString() ? `?${params.toString()}` : "";
   const res = await jsonFetch<ServerReading>(`/api/readings/${id}${q}`);
   /* Fail closed: a response without an explicit unlocked flag is locked. */
