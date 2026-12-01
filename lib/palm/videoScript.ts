@@ -25,6 +25,25 @@ export interface VideoInput {
   tier: "locked" | "basic" | "unlocked";
   analysis?: PalmAnalysis | null;
   findings: Array<{ title: string; detail: string; confidence?: number | null }>;
+  /** Traced lines actually found by the scan. A line scene is
+   *  made only for a line with a real trace (Adam,
+   *  2026-12-01: only show things that are found). */
+  traceNorm?: Record<string, Array<Array<[number, number]>>> | null;
+}
+
+const ABSENT = /not visible|absent|missing|unseen|could not be (seen|found|traced)|no .* (line )?(shows|found|visible)/i;
+
+function lineFound(input: VideoInput, id: string): boolean {
+  const a = input.analysis;
+  if (a?.lines?.[id]) {
+    const line = a.lines[id];
+    if (!line.detail || ABSENT.test(line.state || "") || ABSENT.test(line.detail)) return false;
+  }
+  if (input.traceNorm) {
+    const segs = input.traceNorm[id];
+    if (!segs || !segs.some((s) => s.length >= 2)) return false;
+  }
+  return true;
 }
 
 const LINE_ORDER = ["heart", "head", "life", "fate", "sun", "mercury", "mars", "girdle", "marriage", "rascettes"];
@@ -90,7 +109,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   // Lines, most confident first, at most four.
   if (a && a.lines) {
     const present = LINE_ORDER
-      .filter((id) => a.lines[id] && a.lines[id].detail && !/not visible/i.test(a.lines[id].state || ""))
+      .filter((id) => a.lines[id] && lineFound(input, id))
       .map((id) => ({ id, ...a.lines[id] }));
     const ranked = [...present].sort((x, y) => (y.confidence || 0) - (x.confidence || 0)).slice(0, 4);
     for (const line of ranked) {
@@ -103,7 +122,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   } else {
     const lineFindings = sortByConfidence(input.findings)
       .map((f) => ({ f, id: lineIdForTitle(f.title) }))
-      .filter((x) => x.id)
+      .filter((x) => x.id && lineFound(input, x.id as string) && !ABSENT.test(x.f.detail))
       .slice(0, 4);
     for (const { f, id } of lineFindings) {
       scenes.push({
@@ -147,9 +166,10 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   }
 
   scenes.push({
-    id: "outro", kind: "outro", title: "Palm Reading",
+    id: "outro", kind: "outro",
+    title: input.tier === "locked" ? "What's inside" : "Palm Reading",
     narration: input.tier === "locked"
-      ? "Your hand has more to say. Unlock the full reading, or scan a hand free at palm dot eye know dot app."
+      ? "That is the quick look. Unlock the full reading for the mounts, the thumb and finger profiles, every line in full, and the signs and unions, all on your hand chart."
       : "That is what your hand tells me. Share your reading, and let someone you love scan theirs, free, at palm dot eye know dot app.",
     highlight: "whole",
   });

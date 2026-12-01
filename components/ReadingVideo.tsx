@@ -48,9 +48,12 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
   return lines;
 }
 
-/** Hand silhouette contour from the scan's mask row runs, in
- *  photo-normalised coordinates (same mapping the photo view
- *  uses, so the outline lands on the hand in the photo). */
+/** True hand silhouette from the scan's mask: boundary edges
+ *  between hand and background cells chained into the outer
+ *  loop (follows finger separations, unlike a per-row hull),
+ *  lightly smoothed, in photo-normalised coordinates (same
+ *  mapping the photo view uses, so the outline lands on the
+ *  hand in the photo). Adam, 2026-12-01: outline accuracy. */
 function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
   const mask = geometry.handMask;
   if (!mask || !mask.runs.length) return [];
@@ -69,17 +72,58 @@ function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
     const sy = py / Math.max(1, geometry.imageHeight - 1);
     return [geometry.flipH ? 1 - sx : sx, geometry.flipV ? 1 - sy : sy];
   };
-  const rows = new Map<number, [number, number]>();
+  const grid = new Uint8Array(mask.w * mask.h);
   for (let i = 0; i + 2 < mask.runs.length; i += 3) {
-    const y = mask.runs[i], x0 = mask.runs[i + 1], x1 = mask.runs[i + 2];
-    const cur = rows.get(y);
-    rows.set(y, cur ? [Math.min(cur[0], x0), Math.max(cur[1], x1)] : [x0, x1]);
+    const y = mask.runs[i];
+    if (y < 0 || y >= mask.h) continue;
+    for (let x = Math.max(0, mask.runs[i + 1]); x <= Math.min(mask.w - 1, mask.runs[i + 2]); x++) grid[y * mask.w + x] = 1;
   }
-  const ys = [...rows.keys()].sort((a, b) => a - b);
-  const pts: Array<[number, number]> = [];
-  for (const y of ys) pts.push(toPhoto(rows.get(y)![0], y));
-  for (let i = ys.length - 1; i >= 0; i--) pts.push(toPhoto(rows.get(ys[i])![1] + 1, ys[i]));
-  return pts;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= mask.w || y >= mask.h ? 0 : grid[y * mask.w + x]);
+  // Directed boundary edges, hand kept on the left.
+  const edges = new Map<string, Array<[number, number]>>();
+  const addEdge = (x0: number, y0: number, x1: number, y1: number) => {
+    const k = `${x0},${y0}`;
+    const list = edges.get(k) || [];
+    list.push([x1, y1]);
+    edges.set(k, list);
+  };
+  for (let y = 0; y < mask.h; y++) {
+    for (let x = 0; x < mask.w; x++) {
+      if (!at(x, y)) continue;
+      if (!at(x, y - 1)) addEdge(x, y, x + 1, y);
+      if (!at(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1);
+      if (!at(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1);
+      if (!at(x - 1, y)) addEdge(x, y + 1, x, y);
+    }
+  }
+  let best: Array<[number, number]> = [];
+  while (edges.size) {
+    const [startKey, outs] = edges.entries().next().value as [string, Array<[number, number]>];
+    const [sx, sy] = startKey.split(",").map(Number);
+    const loop: Array<[number, number]> = [[sx, sy]];
+    let cx = sx, cy = sy;
+    for (let guard = 0; guard < mask.w * mask.h * 4; guard++) {
+      const list = edges.get(`${cx},${cy}`);
+      if (!list || !list.length) break;
+      const [nx, ny] = list.pop()!;
+      if (!list.length) edges.delete(`${cx},${cy}`);
+      if (nx === sx && ny === sy) break;
+      loop.push([nx, ny]);
+      cx = nx; cy = ny;
+    }
+    if (loop.length > best.length) best = loop;
+  }
+  if (best.length < 8) return [];
+  // One light Chaikin pass: takes the stair-steps off without
+  // moving the outline off the hand.
+  const smoothed: Array<[number, number]> = [];
+  for (let i = 0; i < best.length; i++) {
+    const [x0, y0] = best[i];
+    const [x1, y1] = best[(i + 1) % best.length];
+    smoothed.push([x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25]);
+    smoothed.push([x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75]);
+  }
+  return smoothed.map(([x, y]) => toPhoto(x, y));
 }
 
 interface DrawOpts {
@@ -177,21 +221,180 @@ function drawBackground(ctx: CanvasRenderingContext2D, element: string) {
   ctx.fillText(`✦ ${element} hand ✦`, W / 2, 64);
 }
 
+/** Per-scene backdrop motifs (Adam, 2026-12-01): the
+ *  background changes with what is being talked about — a
+ *  heart for the heart line, a rising sun for the sun line,
+ *  and so on. Drawn behind the hand, soft and slow. */
+function drawMotif(ctx: CanvasRenderingContext2D, scene: VideoScene, progress: number, t: number, element: string) {
+  const cx = W / 2;
+  ctx.save();
+  const key = scene.highlight || "";
+  const heart = (x: number, y: number, s: number, alpha: number) => {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "#e5484d";
+    ctx.beginPath();
+    ctx.moveTo(x, y + s * 0.9);
+    ctx.bezierCurveTo(x - s * 1.4, y, x - s * 0.7, y - s, x, y - s * 0.35);
+    ctx.bezierCurveTo(x + s * 0.7, y - s, x + s * 1.4, y, x, y + s * 0.9);
+    ctx.fill();
+    ctx.restore();
+  };
+  if (key === "heart") {
+    const pulse = 1 + 0.05 * Math.sin(t * 2.4);
+    heart(cx, 620, 300 * pulse, 0.16);
+    for (let i = 0; i < 6; i++) {
+      const y = 1080 - ((t * 60 + i * 170) % 760);
+      heart(120 + i * 105, y, 16 + (i % 3) * 6, 0.35);
+    }
+  } else if (key === "sun") {
+    const horizon = 1010;
+    const sunY = horizon - 40 - progress * 300;
+    ctx.fillStyle = "rgba(255,170,60,.10)";
+    ctx.fillRect(0, 0, W, horizon);
+    ctx.save();
+    ctx.translate(cx, sunY);
+    ctx.rotate(t * 0.15);
+    ctx.strokeStyle = "rgba(255,190,80,.5)";
+    ctx.lineWidth = 7;
+    for (let i = 0; i < 12; i++) {
+      ctx.rotate(Math.PI / 6);
+      ctx.beginPath(); ctx.moveTo(0, -120); ctx.lineTo(0, -185); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = "#ffb84d";
+    ctx.beginPath(); ctx.arc(cx, sunY, 95, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(13,7,22,.85)";
+    ctx.fillRect(0, horizon, W, H - horizon);
+  } else if (key === "head") {
+    ctx.strokeStyle = "rgba(140,200,255,.45)";
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 4; i++) {
+      const r = 90 + i * 70 + 10 * Math.sin(t * 2 + i);
+      ctx.globalAlpha = 0.5 - i * 0.1;
+      ctx.beginPath(); ctx.arc(cx, 430, r, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (key === "life") {
+    ctx.strokeStyle = "rgba(120,220,140,.6)";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(cx - 170, 1080);
+    ctx.bezierCurveTo(cx - 230, 800, cx - 120, 620, cx - 180, 380);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(120,220,140,.55)";
+    const leaves = Math.floor(progress * 7);
+    for (let i = 0; i < leaves; i++) {
+      const y = 1000 - i * 95;
+      const x = cx - 190 + (i % 2 ? 34 : -30);
+      ctx.beginPath(); ctx.ellipse(x, y, 30, 13, i % 2 ? -0.6 : 0.6, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (key === "fate") {
+    ctx.strokeStyle = "rgba(255,240,200,.55)";
+    ctx.lineWidth = 5;
+    ctx.setLineDash([16, 14]);
+    ctx.beginPath();
+    ctx.moveTo(cx, 1120);
+    ctx.lineTo(cx, 1120 - progress * 700);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#fff3c4";
+    ctx.beginPath(); ctx.arc(cx, 330, 9, 0, Math.PI * 2); ctx.fill();
+  } else if (key === "mercury") {
+    ctx.strokeStyle = "rgba(170,230,255,.4)";
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 4; i++) {
+      const r = 60 + ((t * 55 + i * 80) % 320);
+      ctx.globalAlpha = Math.max(0.05, 0.5 - r / 700);
+      ctx.beginPath(); ctx.arc(cx, 640, r, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  } else if (key === "mars") {
+    ctx.strokeStyle = "rgba(255,120,80,.55)";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(cx, 380);
+    ctx.lineTo(cx + 130, 430);
+    ctx.lineTo(cx + 130, 620);
+    ctx.quadraticCurveTo(cx + 130, 780, cx, 860);
+    ctx.quadraticCurveTo(cx - 130, 780, cx - 130, 620);
+    ctx.lineTo(cx - 130, 430);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (key === "girdle" || key === "marriage") {
+    ctx.strokeStyle = "rgba(255,215,130,.6)";
+    ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.arc(cx - 45, 560, 95, 0, Math.PI * 2); ctx.stroke();
+    if (key === "marriage") { ctx.beginPath(); ctx.arc(cx + 55, 560, 95, 0, Math.PI * 2); ctx.stroke(); }
+  } else if (key === "rascettes") {
+    ctx.strokeStyle = "rgba(255,215,130,.5)";
+    ctx.lineWidth = 6;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.ellipse(cx, 1020 + i * 44, 200, 34, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+  } else if (key === "fingertips" || key === "fingers") {
+    ctx.strokeStyle = "rgba(255,240,200,.35)";
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 6; i++) {
+      ctx.beginPath(); ctx.arc(cx, 300, 40 + i * 34, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
+    }
+  } else if (key === "marks") {
+    ctx.fillStyle = "#ffe9a8";
+    for (let i = 0; i < 10; i++) {
+      const x = 90 + ((i * 167) % 540);
+      const y = 260 + ((i * 211) % 640);
+      const s = 4 + 3 * Math.abs(Math.sin(t * 2 + i));
+      ctx.globalAlpha = 0.35 + 0.4 * Math.abs(Math.sin(t * 1.6 + i * 1.3));
+      ctx.beginPath(); ctx.arc(x, y, s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else if (scene.kind === "type") {
+    if (/fire/i.test(element)) {
+      ctx.fillStyle = "rgba(255,130,60,.35)";
+      for (let i = 0; i < 5; i++) {
+        const x = 130 + i * 115;
+        const hgt = 120 + 40 * Math.sin(t * 3 + i * 1.7);
+        ctx.beginPath();
+        ctx.moveTo(x - 42, 1120);
+        ctx.quadraticCurveTo(x, 1120 - hgt, x + 42, 1120);
+        ctx.fill();
+      }
+    } else if (/water/i.test(element)) {
+      ctx.strokeStyle = "rgba(110,190,255,.45)";
+      ctx.lineWidth = 5;
+      for (let r = 0; r < 3; r++) {
+        ctx.beginPath();
+        for (let x = 0; x <= W; x += 20) {
+          const y = 1040 + r * 36 + 12 * Math.sin(x / 60 + t * 2 + r);
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+    } else if (/earth/i.test(element)) {
+      ctx.fillStyle = "rgba(150,210,130,.28)";
+      ctx.beginPath(); ctx.ellipse(cx - 160, 1140, 280, 90, 0, Math.PI, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 170, 1160, 300, 100, 0, Math.PI, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = "rgba(230,240,255,.22)";
+      for (let i = 0; i < 4; i++) {
+        const x = ((t * 30 + i * 210) % (W + 240)) - 120;
+        ctx.beginPath(); ctx.ellipse(x, 300 + i * 60, 90, 26, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
 function drawCaption(ctx: CanvasRenderingContext2D, scene: VideoScene, progress: number) {
+  // Minimal on-screen text (Adam, 2026-12-01): the scene
+  // title only — the narration is spoken, not printed.
   ctx.textAlign = "center";
   ctx.fillStyle = GOLD;
   ctx.font = "700 46px Georgia, serif";
   ctx.shadowColor = "rgba(0,0,0,.6)";
   ctx.shadowBlur = 8;
-  ctx.fillText(scene.title, W / 2, 140);
+  if (scene.title) ctx.fillText(scene.title, W / 2, 140);
   ctx.shadowBlur = 0;
-  if (scene.narration) {
-    ctx.font = "30px Georgia, serif";
-    ctx.fillStyle = "#fdf6e3";
-    const lines = wrapText(ctx, scene.narration, W - 110);
-    const startY = H - 210 - (lines.length - 1) * 40;
-    lines.forEach((line, i) => ctx.fillText(line, W / 2, startY + i * 40));
-  }
   ctx.fillStyle = "rgba(255,255,255,.18)";
   ctx.fillRect(60, H - 52, W - 120, 6);
   ctx.fillStyle = GOLD;
@@ -216,10 +419,22 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       : reading.basic && reading.basicData
         ? reading.basicData.findings
         : reading.preview.topFindings,
+    traceNorm: (reading.unlocked && reading.data?.traceNorm)
+      || (reading.basic && reading.basicData?.traceNorm)
+      || reading.preview.traceNorm || null,
   }), [reading, tier]);
   const traces = (reading.unlocked && reading.data?.traceNorm)
     || (reading.basic && reading.basicData?.traceNorm)
     || reading.preview.traceNorm || {};
+  // Only lines the scan actually found are ever drawn.
+  const foundTraces = Object.fromEntries(
+    Object.entries(traces).filter(([id, segs]) => {
+      if (!segs.some((s) => s.length >= 2)) return false;
+      const line = reading.unlocked ? reading.data?.lines?.[id] : undefined;
+      if (line && /not visible|absent|missing|unseen/i.test(line.state || "")) return false;
+      return true;
+    }),
+  );
   const skinTone = (reading.unlocked && reading.data?.skinTone)
     || (reading.basic && reading.basicData?.skinTone)
     || reading.preview.skinTone || null;
@@ -238,6 +453,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const photoImgRef = useRef<HTMLImageElement | null>(null);
+  const shareAfterRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const outlineLenRef = useRef(1600);
@@ -383,7 +599,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     if (scene.kind === "outro") {
       drawBackground(ctx, reading.preview.element);
       drawHand(ctx, (W - 320 * 1.05) / 2, 300, 1.05, {
-        mirror, skinTone, traces, highlight: "whole", progress: 1, pulse: elapsed,
+        mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
       });
       ctx.textAlign = "center";
       ctx.fillStyle = "#fdf6e3";
@@ -438,7 +654,31 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     }
 
     drawBackground(ctx, reading.preview.element);
-    if (scene.kind === "outline") {
+    drawMotif(ctx, scene, progress, elapsed, reading.preview.element);
+    if (scene.kind === "outline" && contour.length > 8 && geometry) {
+      // No photo on this device, but the scan's own silhouette
+      // travels with the reading: outline the real hand.
+      const aspect = geometry.imageWidth / Math.max(1, geometry.imageHeight);
+      const boxW = 560, boxH = boxW / aspect;
+      const bx = (W - boxW) / 2, by = 230;
+      const pts = contour.map(([nx, ny]) => [bx + nx * boxW, by + ny * boxH] as [number, number]);
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => { if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      ctx.closePath();
+      ctx.globalAlpha = Math.min(1, progress * 1.2) * 0.9;
+      const grad = ctx.createLinearGradient(0, by, 0, by + boxH);
+      grad.addColorStop(0, skinTone?.light || "#f9e2bd");
+      grad.addColorStop(1, skinTone?.dark || "#cf925f");
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 4;
+      ctx.shadowColor = GOLD;
+      ctx.shadowBlur = 10;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    } else if (scene.kind === "outline") {
       const scale = 1.75;
       ctx.save();
       ctx.translate((W - 320 * scale) / 2 + (mirror ? 320 * scale : 0), 230);
@@ -454,8 +694,9 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       ctx.setLineDash([]);
       ctx.restore();
     } else {
-      drawHand(ctx, (W - 320 * 1.75) / 2, 230, 1.75, {
-        mirror, skinTone, traces, highlight: scene.highlight, progress, pulse: elapsed,
+      const zoom = scene.highlight === "fingers" || scene.highlight === "fingertips" ? 2.0 : 1.75;
+      drawHand(ctx, (W - 320 * zoom) / 2, zoom > 1.75 ? 165 : 230, zoom, {
+        mirror, skinTone, traces: foundTraces, highlight: scene.highlight, progress, pulse: elapsed,
       });
     }
     drawCaption(ctx, scene, totalProgress);
@@ -514,7 +755,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     }
     stopAll();
     setDownloadUrl(null);
-    setNote(voiceService ? "Recording with voice-over…" : "Recording with captions…");
+    setNote(voiceService ? "Recording with voice-over…" : "Recording your video…");
     setPhase("recording");
     const stream = canvas.captureStream(30);
     let audioDest: MediaStreamAudioDestinationNode | undefined;
@@ -532,17 +773,21 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const blob = new Blob(chunksRef.current, { type: "video/webm" });
       setDownloadUrl(URL.createObjectURL(blob));
       setPhase("done");
-      setNote(voiceService ? "Your video is ready — voice included." : "Your video is ready, with captions burned in.");
+      setNote(voiceService ? "Your video is ready — voice included." : "Your video is ready to share.");
+      if (shareAfterRef.current) {
+        shareAfterRef.current = false;
+        void shareBlob(blob);
+      }
     };
     recordingRef.current = true;
     recorder.start(250);
     runPlayback(audioDest);
   };
 
-  const share = async () => {
-    if (!downloadUrl) return;
+  /** Share the video file through the device share sheet
+   *  (social apps included); falls back to saving the file. */
+  const shareBlob = async (blob: Blob) => {
     try {
-      const blob = await (await fetch(downloadUrl)).blob();
       const file = new File([blob], "palm-reading.webm", { type: "video/webm" });
       const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
       if (nav.canShare && nav.canShare({ files: [file] })) {
@@ -550,10 +795,21 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
         return;
       }
     } catch { /* fall through to download */ }
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = downloadUrl;
+    a.href = url;
     a.download = "palm-reading.webm";
     a.click();
+  };
+
+  const shareVideo = async () => {
+    if (downloadUrl) {
+      const blob = await (await fetch(downloadUrl)).blob();
+      await shareBlob(blob);
+      return;
+    }
+    shareAfterRef.current = true;
+    record();
   };
 
   const current = scenes[sceneIdx];
@@ -573,17 +829,17 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
           {(phase === "ready" || phase === "done") && (
             <button type="button" className="btn" onClick={record}>⬇ Download video</button>
           )}
+          {(phase === "ready" || phase === "done") && (
+            <button type="button" className="btn primary" onClick={() => void shareVideo()}>↗ Share video</button>
+          )}
           {phase === "done" && downloadUrl && (
-            <>
-              <a className="btn primary" href={downloadUrl} download="palm-reading.webm">Save video</a>
-              <button type="button" className="btn" onClick={share}>Share</button>
-            </>
+            <a className="btn" href={downloadUrl} download="palm-reading.webm">Save video</a>
           )}
           <button type="button" className="btn" onClick={() => { stopAll(); onClose(); }}>Close</button>
         </div>
         {note && <p className="video-note">{note}</p>}
         {!voiceService && phase !== "preparing" && (
-          <p className="video-note">The voice plays aloud here; downloads carry the captions burned in.</p>
+          <p className="video-note">The voice plays aloud here; the shared video carries the pictures and titles.</p>
         )}
       </div>
     </div>
