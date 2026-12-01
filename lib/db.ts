@@ -208,6 +208,7 @@ export interface PalmPreview {
   lockedTitles: string[];
   traceNorm: Record<string, Array<Array<[number, number]>>> | null;
   skinTone: { base: string; light: string; dark: string } | null;
+  photoOverlay: Record<string, unknown> | null;
 }
 
 interface FindingLike {
@@ -286,6 +287,7 @@ export function derivePreview(data: unknown): PalmPreview {
       lockedTitles: [],
       traceNorm: null,
       skinTone: null,
+      photoOverlay: null,
     };
   }
   const sorted = sortedFindingsOf(obj);
@@ -304,6 +306,10 @@ export function derivePreview(data: unknown): PalmPreview {
     skinTone:
       obj.skinTone && typeof obj.skinTone === "object" && typeof (obj.skinTone as { base?: unknown }).base === "string"
         ? (obj.skinTone as { base: string; light: string; dark: string })
+        : null,
+    photoOverlay:
+      obj.photoOverlay && typeof obj.photoOverlay === "object" && !Array.isArray(obj.photoOverlay)
+        ? (obj.photoOverlay as Record<string, unknown>)
         : null,
   };
 }

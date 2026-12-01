@@ -48,19 +48,157 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
   return lines;
 }
 
-/** True hand silhouette from the scan's mask: boundary edges
- *  between hand and background cells chained into the outer
- *  loop (follows finger separations, unlike a per-row hull),
- *  lightly smoothed, in photo-normalised coordinates (same
- *  mapping the photo view uses, so the outline lands on the
- *  hand in the photo). Adam, 2026-12-01: outline accuracy. */
+/** The reader's real hand silhouette from the scan mask,
+ *  extracted as a smooth sub-pixel contour: holes in the
+ *  skin mask are filled, the mask is blurred, and marching
+ *  squares traces the half-way edge with linear
+ *  interpolation, so the outline follows the hand — fingers,
+ *  thumb and all — without the stair-steps of the raw mask
+ *  grid (Adam, 2026-12-01: the outline looked bad). Returned
+ *  in photo-normalised coordinates, the same mapping the
+ *  photo view uses. */
 function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
   const mask = geometry.handMask;
   if (!mask || !mask.runs.length) return [];
+  const { w, h } = mask;
+  const grid = new Uint8Array(w * h);
+  for (let i = 0; i + 2 < mask.runs.length; i += 3) {
+    const y = mask.runs[i];
+    if (y < 0 || y >= h) continue;
+    for (let x = Math.max(0, mask.runs[i + 1]); x <= Math.min(w - 1, mask.runs[i + 2]); x++) grid[y * w + x] = 1;
+  }
+  // Fill holes: background reachable from the border stays
+  // background; enclosed zeros are skin the threshold missed.
+  const seen = new Uint8Array(w * h);
+  const stack: number[] = [];
+  for (let x = 0; x < w; x++) { stack.push(x, (h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { stack.push(y * w, y * w + w - 1); }
+  while (stack.length) {
+    const p = stack.pop()!;
+    if (seen[p] || grid[p]) continue;
+    seen[p] = 1;
+    const x = p % w, y = Math.floor(p / w);
+    if (x > 0) stack.push(p - 1);
+    if (x < w - 1) stack.push(p + 1);
+    if (y > 0) stack.push(p - w);
+    if (y < h - 1) stack.push(p + w);
+  }
+  for (let i = 0; i < grid.length; i++) if (!grid[i] && !seen[i]) grid[i] = 1;
+  // Blur the mask twice ([1,2,1]/4 separable) so the traced
+  // edge is a smooth curve, not the threshold's ragged steps.
+  let field = Float32Array.from(grid);
+  for (let pass = 0; pass < 2; pass++) {
+    const tmp = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const a = field[y * w + Math.max(0, x - 1)], b = field[y * w + x], c = field[y * w + Math.min(w - 1, x + 1)];
+        tmp[y * w + x] = (a + 2 * b + c) / 4;
+      }
+    }
+    const out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const a = tmp[Math.max(0, y - 1) * w + x], b = tmp[y * w + x], c = tmp[Math.min(h - 1, y + 1) * w + x];
+        out[y * w + x] = (a + 2 * b + c) / 4;
+      }
+    }
+    field = out;
+  }
+  // Marching squares at 0.5 with interpolated crossings.
+  const T = 0.5;
+  const val = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : field[y * w + x]);
+  type Pt = [number, number];
+  const segments: Array<[Pt, Pt]> = [];
+  const lerpPt = (x0: number, y0: number, v0: number, x1: number, y1: number, v1: number): Pt => {
+    const t = (T - v0) / (v1 - v0 || 1);
+    return [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+  };
+  for (let y = -1; y < h; y++) {
+    for (let x = -1; x < w; x++) {
+      const tl = val(x, y), tr = val(x + 1, y), br = val(x + 1, y + 1), bl = val(x, y + 1);
+      let idx = 0;
+      if (tl > T) idx |= 8;
+      if (tr > T) idx |= 4;
+      if (br > T) idx |= 2;
+      if (bl > T) idx |= 1;
+      if (idx === 0 || idx === 15) continue;
+      const top = () => lerpPt(x, y, tl, x + 1, y, tr);
+      const right = () => lerpPt(x + 1, y, tr, x + 1, y + 1, br);
+      const bottom = () => lerpPt(x, y + 1, bl, x + 1, y + 1, br);
+      const left = () => lerpPt(x, y, tl, x, y + 1, bl);
+      const table: Record<number, Array<() => [Pt, Pt]>> = {
+        1: [() => [left(), bottom()]],
+        2: [() => [bottom(), right()]],
+        3: [() => [left(), right()]],
+        4: [() => [top(), right()]],
+        6: [() => [top(), bottom()]],
+        7: [() => [left(), top()]],
+        8: [() => [left(), top()]],
+        9: [() => [top(), bottom()]],
+        11: [() => [top(), right()]],
+        12: [() => [left(), right()]],
+        13: [() => [bottom(), right()]],
+        14: [() => [left(), bottom()]],
+      };
+      if (idx === 5 || idx === 10) {
+        const centerHigh = (tl + tr + br + bl) / 4 > T;
+        if ((idx === 5) === centerHigh) segments.push([left(), top()], [bottom(), right()]);
+        else segments.push([left(), bottom()], [top(), right()]);
+      } else {
+        for (const make of table[idx] || []) segments.push(make());
+      }
+    }
+  }
+  if (!segments.length) return [];
+  // Chain segments into loops by shared endpoints.
+  const key = (p: Pt) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`;
+  const byStart = new Map<string, Array<[Pt, Pt]>>();
+  for (const seg of segments) {
+    for (const [a, b] of [seg, [seg[1], seg[0]] as [Pt, Pt]]) {
+      const list = byStart.get(key(a)) || [];
+      list.push([a, b]);
+      byStart.set(key(a), list);
+    }
+  }
+  const used = new Set<string>();
+  const segKey = (s: [Pt, Pt]) => `${key(s[0])}|${key(s[1])}`;
+  let best: Pt[] = [];
+  for (const seg of segments) {
+    if (used.has(segKey(seg))) continue;
+    const loop: Pt[] = [seg[0], seg[1]];
+    used.add(segKey(seg));
+    used.add(segKey([seg[1], seg[0]]));
+    let cur = seg[1];
+    for (let guard = 0; guard < segments.length + 2; guard++) {
+      const nexts = (byStart.get(key(cur)) || []).filter((s) => !used.has(segKey(s)));
+      if (!nexts.length) break;
+      const nxt = nexts[0];
+      used.add(segKey(nxt));
+      used.add(segKey([nxt[1], nxt[0]]));
+      cur = nxt[1];
+      if (key(cur) === key(loop[0])) break;
+      loop.push(cur);
+    }
+    if (loop.length > best.length) best = loop;
+  }
+  if (best.length < 12) return [];
+  // Decimate jitter: keep a point when it has moved at least
+  // ~1.1 grid units or the direction turns.
+  const kept: Pt[] = [best[0]];
+  let lastDir = 0;
+  for (let i = 1; i < best.length; i++) {
+    const [lx, ly] = kept[kept.length - 1];
+    const [px, py] = best[i];
+    const d = Math.hypot(px - lx, py - ly);
+    const dir = Math.atan2(py - ly, px - lx);
+    let turn = Math.abs(dir - lastDir);
+    if (turn > Math.PI) turn = Math.PI * 2 - turn;
+    if (d >= 2.2 || (d >= 0.9 && turn > 0.35)) { kept.push(best[i]); lastDir = dir; }
+  }
   const rot = geometry.rotAngle || 0;
   const toPhoto = (mx: number, my: number): [number, number] => {
-    let px = (mx / mask.w) * Math.max(1, geometry.imageWidth - 1);
-    let py = (my / mask.h) * Math.max(1, geometry.imageHeight - 1);
+    let px = ((mx + 0.5) / w) * Math.max(1, geometry.imageWidth - 1);
+    let py = ((my + 0.5) / h) * Math.max(1, geometry.imageHeight - 1);
     if (rot) {
       const cxp = geometry.imageWidth / 2, cyp = geometry.imageHeight / 2;
       const dx = px - cxp, dy = py - cyp;
@@ -72,58 +210,48 @@ function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
     const sy = py / Math.max(1, geometry.imageHeight - 1);
     return [geometry.flipH ? 1 - sx : sx, geometry.flipV ? 1 - sy : sy];
   };
-  const grid = new Uint8Array(mask.w * mask.h);
-  for (let i = 0; i + 2 < mask.runs.length; i += 3) {
-    const y = mask.runs[i];
-    if (y < 0 || y >= mask.h) continue;
-    for (let x = Math.max(0, mask.runs[i + 1]); x <= Math.min(mask.w - 1, mask.runs[i + 2]); x++) grid[y * mask.w + x] = 1;
+  return kept.map(([x, y]) => toPhoto(x, y));
+}
+
+/** Stroke a closed outline as a smooth curve (quadratic
+ *  through midpoints), drawing only the first `frac` of its
+ *  length so the outline can trace itself on. */
+function strokeSmoothOutline(ctx: CanvasRenderingContext2D, pts: Array<[number, number]>, frac: number) {
+  if (pts.length < 3) return;
+  const n = pts.length;
+  const lens: number[] = [];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % n];
+    const l = Math.hypot(x2 - x1, y2 - y1);
+    lens.push(l);
+    total += l;
   }
-  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= mask.w || y >= mask.h ? 0 : grid[y * mask.w + x]);
-  // Directed boundary edges, hand kept on the left.
-  const edges = new Map<string, Array<[number, number]>>();
-  const addEdge = (x0: number, y0: number, x1: number, y1: number) => {
-    const k = `${x0},${y0}`;
-    const list = edges.get(k) || [];
-    list.push([x1, y1]);
-    edges.set(k, list);
-  };
-  for (let y = 0; y < mask.h; y++) {
-    for (let x = 0; x < mask.w; x++) {
-      if (!at(x, y)) continue;
-      if (!at(x, y - 1)) addEdge(x, y, x + 1, y);
-      if (!at(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1);
-      if (!at(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1);
-      if (!at(x - 1, y)) addEdge(x, y + 1, x, y);
+  let budget = total * Math.min(1, Math.max(0, frac));
+  const draw: Array<[number, number]> = [pts[0]];
+  for (let i = 0; i < n && budget > 0; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % n];
+    if (lens[i] <= budget) {
+      draw.push([x2, y2]);
+      budget -= lens[i];
+    } else {
+      const t = lens[i] ? budget / lens[i] : 0;
+      draw.push([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t]);
+      budget = 0;
     }
   }
-  let best: Array<[number, number]> = [];
-  while (edges.size) {
-    const [startKey, outs] = edges.entries().next().value as [string, Array<[number, number]>];
-    const [sx, sy] = startKey.split(",").map(Number);
-    const loop: Array<[number, number]> = [[sx, sy]];
-    let cx = sx, cy = sy;
-    for (let guard = 0; guard < mask.w * mask.h * 4; guard++) {
-      const list = edges.get(`${cx},${cy}`);
-      if (!list || !list.length) break;
-      const [nx, ny] = list.pop()!;
-      if (!list.length) edges.delete(`${cx},${cy}`);
-      if (nx === sx && ny === sy) break;
-      loop.push([nx, ny]);
-      cx = nx; cy = ny;
-    }
-    if (loop.length > best.length) best = loop;
+  if (draw.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(draw[0][0], draw[0][1]);
+  for (let i = 1; i < draw.length - 1; i++) {
+    const mx = (draw[i][0] + draw[i + 1][0]) / 2;
+    const my = (draw[i][1] + draw[i + 1][1]) / 2;
+    ctx.quadraticCurveTo(draw[i][0], draw[i][1], mx, my);
   }
-  if (best.length < 8) return [];
-  // One light Chaikin pass: takes the stair-steps off without
-  // moving the outline off the hand.
-  const smoothed: Array<[number, number]> = [];
-  for (let i = 0; i < best.length; i++) {
-    const [x0, y0] = best[i];
-    const [x1, y1] = best[(i + 1) % best.length];
-    smoothed.push([x0 * 0.75 + x1 * 0.25, y0 * 0.75 + y1 * 0.25]);
-    smoothed.push([x0 * 0.25 + x1 * 0.75, y0 * 0.25 + y1 * 0.75]);
-  }
-  return smoothed.map(([x, y]) => toPhoto(x, y));
+  ctx.lineTo(draw[draw.length - 1][0], draw[draw.length - 1][1]);
+  ctx.stroke();
 }
 
 interface DrawOpts {
@@ -515,7 +643,8 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     || (reading.basic && reading.basicData?.skinTone)
     || reading.preview.skinTone || null;
   const geometry = (reading.unlocked && reading.data?.photoOverlay)
-    || (reading.basic && reading.basicData?.photoOverlay) || null;
+    || (reading.basic && reading.basicData?.photoOverlay)
+    || reading.preview.photoOverlay || null;
   const mirror = reading.preview.handSide === "right";
   const contour = useMemo(() => (geometry ? maskContour(geometry) : []), [geometry]);
 
@@ -694,37 +823,29 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
 
     if (scene.kind === "outline" && photoImgRef.current && contour.length > 8) {
       drawBackground(ctx, reading.preview.element);
+      drawElementTheme(ctx, reading.preview.element, elapsed);
       const img = photoImgRef.current;
-      const scale = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+      // The whole photo, never cropped: a cover fit cut the
+      // hand (and its outline) off at the frame edges.
+      const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight);
       const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
       const dx = (W - dw) / 2, dy = (H - dh) / 2;
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,.55)";
+      ctx.shadowBlur = 30;
       ctx.drawImage(img, dx, dy, dw, dh);
-      ctx.fillStyle = "rgba(13,7,22,.28)";
-      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
       const pts = contour.map(([nx, ny]) => [dx + nx * dw, dy + ny * dh] as [number, number]);
-      let total = 0;
-      const lens: number[] = [];
-      for (let i = 1; i <= pts.length; i++) {
-        const [x1, y1] = pts[i - 1];
-        const [x2, y2] = pts[i % pts.length];
-        const l = Math.hypot(x2 - x1, y2 - y1);
-        lens.push(l);
-        total += l;
-      }
-      let budget = total * Math.min(1, progress * 1.1);
-      ctx.strokeStyle = GOLD;
-      ctx.lineWidth = 5;
       ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(20,10,4,.55)";
+      ctx.lineWidth = 7;
+      strokeSmoothOutline(ctx, pts, progress * 1.12);
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 3.4;
       ctx.shadowColor = GOLD;
-      ctx.shadowBlur = 12;
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i <= pts.length && budget > 0; i++) {
-        const [x2, y2] = pts[i % pts.length];
-        ctx.lineTo(x2, y2);
-        budget -= lens[i - 1];
-      }
-      ctx.stroke();
+      ctx.shadowBlur = 8;
+      strokeSmoothOutline(ctx, pts, progress * 1.12);
       ctx.shadowBlur = 0;
       drawCaption(ctx, scene, totalProgress);
       return;
@@ -735,26 +856,37 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     drawMotif(ctx, scene, progress, elapsed, reading.preview.element);
     if (scene.kind === "outline" && contour.length > 8 && geometry) {
       // No photo on this device, but the scan's own silhouette
-      // travels with the reading: outline the real hand.
-      const aspect = geometry.imageWidth / Math.max(1, geometry.imageHeight);
-      const boxW = 560, boxH = boxW / aspect;
-      const bx = (W - boxW) / 2, by = 230;
-      const pts = contour.map(([nx, ny]) => [bx + nx * boxW, by + ny * boxH] as [number, number]);
+      // travels with the reading: outline the real hand,
+      // fitted by its own bounding box so it fills the frame.
+      const xs = contour.map(([nx]) => nx);
+      const ys = contour.map(([, ny]) => ny);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const bw = Math.max(0.01, maxX - minX), bh = Math.max(0.01, maxY - minY);
+      const fit = Math.min(560 / bw, 780 / bh);
+      const ox = (W - bw * fit) / 2 - minX * fit;
+      const oy = 210 + (780 - bh * fit) / 2 - minY * fit;
+      const pts = contour.map(([nx, ny]) => [ox + nx * fit, oy + ny * fit] as [number, number]);
       ctx.beginPath();
       pts.forEach(([px, py], i) => { if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
       ctx.closePath();
-      ctx.globalAlpha = Math.min(1, progress * 1.2) * 0.9;
-      const grad = ctx.createLinearGradient(0, by, 0, by + boxH);
+      ctx.globalAlpha = Math.min(1, progress * 1.2) * 0.92;
+      const grad = ctx.createLinearGradient(0, oy + minY * fit, 0, oy + maxY * fit);
       grad.addColorStop(0, skinTone?.light || "#f9e2bd");
       grad.addColorStop(1, skinTone?.dark || "#cf925f");
       ctx.fillStyle = grad;
       ctx.fill();
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = GOLD;
-      ctx.lineWidth = 4;
-      ctx.shadowColor = GOLD;
-      ctx.shadowBlur = 10;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(90,55,20,.5)";
+      ctx.lineWidth = 3;
       ctx.stroke();
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 3.4;
+      ctx.shadowColor = GOLD;
+      ctx.shadowBlur = 8;
+      strokeSmoothOutline(ctx, pts, progress * 1.12);
       ctx.shadowBlur = 0;
     } else if (scene.kind === "outline") {
       const scale = 1.75;
@@ -763,10 +895,19 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       ctx.scale(mirror ? -scale : scale, scale);
       const path = new Path2D(OUTLINE);
       const len = outlineLenRef.current;
+      ctx.globalAlpha = Math.min(1, progress * 1.2) * 0.92;
+      const grad = ctx.createLinearGradient(0, 0, 0, 400);
+      grad.addColorStop(0, skinTone?.light || "#f9e2bd");
+      grad.addColorStop(1, skinTone?.dark || "#cf925f");
+      ctx.fillStyle = grad;
+      ctx.fill(path);
+      ctx.globalAlpha = 1;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
       ctx.strokeStyle = GOLD;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.4;
       ctx.shadowColor = GOLD;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = 8;
       ctx.setLineDash([len * Math.min(1, progress * 1.1), len]);
       ctx.stroke(path);
       ctx.setLineDash([]);

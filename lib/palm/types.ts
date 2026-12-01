@@ -144,6 +144,9 @@ export interface ServerPreview {
   traceNorm?: Record<string, Array<Array<[number, number]>>> | null;
   /** Sampled skin tones for the scroll guide's hand (all tiers). */
   skinTone?: { base: string; light: string; dark: string } | null;
+  /** Crop/flip/mask record so every tier's video can outline
+   *  the reader's real hand (Adam, 2026-12-01). */
+  photoOverlay?: PhotoOverlayGeometry | null;
 }
 
 /** The basic tier's data (restructure, 2026-11-05): the top 5
@@ -207,6 +210,9 @@ export function previewFromAnalysis(a: PalmAnalysis): ServerPreview {
     topFindings: sorted.slice(0, 5).map((f) => ({ ...f, detail: firstSentence(f.detail) })),
     findingCount: sorted.length,
     lockedTitles: sorted.slice(5).map((f) => f.title),
+    traceNorm: a.traceNorm ?? null,
+    skinTone: a.skinTone ?? null,
+    photoOverlay: a.photoOverlay ?? null,
   };
 }
 
