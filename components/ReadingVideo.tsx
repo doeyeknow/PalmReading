@@ -348,38 +348,114 @@ function drawMotif(ctx: CanvasRenderingContext2D, scene: VideoScene, progress: n
       ctx.beginPath(); ctx.arc(x, y, s, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
-  } else if (scene.kind === "type") {
-    if (/fire/i.test(element)) {
-      ctx.fillStyle = "rgba(255,130,60,.35)";
-      for (let i = 0; i < 5; i++) {
-        const x = 130 + i * 115;
-        const hgt = 120 + 40 * Math.sin(t * 3 + i * 1.7);
+  }
+  ctx.restore();
+}
+
+/** The hand's element themes the whole video (Adam,
+ *  2026-12-01): flames for a fire hand, grass and trees for
+ *  earth, waves for water, drifting clouds for air. Drawn as
+ *  the base layer under every scene; the per-line motifs sit
+ *  on top of it. */
+function drawElementTheme(ctx: CanvasRenderingContext2D, element: string, t: number) {
+  ctx.save();
+  if (/fire/i.test(element)) {
+    const tint = ctx.createLinearGradient(0, H * 0.45, 0, H);
+    tint.addColorStop(0, "rgba(255,90,40,0)");
+    tint.addColorStop(1, "rgba(255,90,40,.16)");
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, W, H);
+    for (let layer = 0; layer < 2; layer++) {
+      ctx.fillStyle = layer ? "rgba(255,140,50,.30)" : "rgba(230,80,40,.22)";
+      for (let i = 0; i < 9; i++) {
+        const x = 30 + i * 82 + (layer ? 36 : 0);
+        const hgt = (layer ? 120 : 190) + 55 * Math.sin(t * 3.2 + i * 1.9 + layer * 2);
         ctx.beginPath();
-        ctx.moveTo(x - 42, 1120);
-        ctx.quadraticCurveTo(x, 1120 - hgt, x + 42, 1120);
+        ctx.moveTo(x - 46, H);
+        ctx.quadraticCurveTo(x - 10, H - hgt * 0.6, x + 8 * Math.sin(t * 2 + i), H - hgt);
+        ctx.quadraticCurveTo(x + 22, H - hgt * 0.55, x + 46, H);
         ctx.fill();
       }
-    } else if (/water/i.test(element)) {
-      ctx.strokeStyle = "rgba(110,190,255,.45)";
-      ctx.lineWidth = 5;
-      for (let r = 0; r < 3; r++) {
-        ctx.beginPath();
-        for (let x = 0; x <= W; x += 20) {
-          const y = 1040 + r * 36 + 12 * Math.sin(x / 60 + t * 2 + r);
-          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(255,190,90,.7)";
+    for (let i = 0; i < 14; i++) {
+      const x = (i * 137 + Math.sin(t + i) * 22 + W) % W;
+      const y = H - ((t * 90 + i * 150) % 900);
+      ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (/earth/i.test(element)) {
+    const tint = ctx.createLinearGradient(0, H * 0.5, 0, H);
+    tint.addColorStop(0, "rgba(120,190,90,0)");
+    tint.addColorStop(1, "rgba(120,190,90,.14)");
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, W, H);
+    const tree = (x: number, s: number) => {
+      ctx.fillStyle = "rgba(90,60,30,.55)";
+      ctx.fillRect(x - 7 * s, H - 300 * s, 14 * s, 300 * s);
+      ctx.fillStyle = "rgba(110,190,95,.32)";
+      for (const [dx, dy, r] of [[0, -330, 95], [-62, -270, 62], [62, -270, 62], [0, -250, 74]] as const) {
+        ctx.beginPath(); ctx.arc(x + dx * s, H + dy * s, r * s, 0, Math.PI * 2); ctx.fill();
       }
-    } else if (/earth/i.test(element)) {
-      ctx.fillStyle = "rgba(150,210,130,.28)";
-      ctx.beginPath(); ctx.ellipse(cx - 160, 1140, 280, 90, 0, Math.PI, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(cx + 170, 1160, 300, 100, 0, Math.PI, Math.PI * 2); ctx.fill();
-    } else {
-      ctx.fillStyle = "rgba(230,240,255,.22)";
-      for (let i = 0; i < 4; i++) {
-        const x = ((t * 30 + i * 210) % (W + 240)) - 120;
-        ctx.beginPath(); ctx.ellipse(x, 300 + i * 60, 90, 26, 0, 0, Math.PI * 2); ctx.fill();
+    };
+    tree(84, 1);
+    tree(W - 84, 0.82);
+    ctx.strokeStyle = "rgba(130,210,105,.55)";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 34; i++) {
+      const x = 14 + i * 21;
+      const sway = 9 * Math.sin(t * 1.8 + i * 0.9);
+      const hgt = 46 + (i % 4) * 14;
+      ctx.beginPath();
+      ctx.moveTo(x, H);
+      ctx.quadraticCurveTo(x + sway * 0.4, H - hgt * 0.6, x + sway, H - hgt);
+      ctx.stroke();
+    }
+  } else if (/water/i.test(element)) {
+    const tint = ctx.createLinearGradient(0, H * 0.45, 0, H);
+    tint.addColorStop(0, "rgba(60,170,220,0)");
+    tint.addColorStop(1, "rgba(60,170,220,.16)");
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, W, H);
+    for (let layer = 0; layer < 3; layer++) {
+      ctx.fillStyle = `rgba(80,180,235,${0.10 + layer * 0.05})`;
+      ctx.beginPath();
+      const base = H - 60 - layer * 55;
+      ctx.moveTo(0, H);
+      for (let x = 0; x <= W; x += 18) {
+        ctx.lineTo(x, base + 16 * Math.sin(x / 70 + t * (1.6 + layer * 0.5) + layer * 2));
       }
+      ctx.lineTo(W, H);
+      ctx.fill();
+    }
+    ctx.strokeStyle = "rgba(180,230,255,.5)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 12; i++) {
+      const x = (i * 173 + 40) % W;
+      const y = H - ((t * 70 + i * 190) % 850);
+      ctx.beginPath(); ctx.arc(x, y, 3 + (i % 3) * 2, 0, Math.PI * 2); ctx.stroke();
+    }
+  } else {
+    const tint = ctx.createLinearGradient(0, 0, 0, H * 0.5);
+    tint.addColorStop(0, "rgba(200,225,255,.12)");
+    tint.addColorStop(1, "rgba(200,225,255,0)");
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "rgba(235,244,255,.20)";
+    for (let i = 0; i < 6; i++) {
+      const x = ((t * (22 + i * 7) + i * 260) % (W + 320)) - 160;
+      const y = 210 + i * 130;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 95, 26, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 55, y - 14, 62, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = "rgba(220,238,255,.35)";
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(150 + i * 210, 900 + i * 60, 46, t * 0.8 + i, t * 0.8 + i + 3.6);
+      ctx.stroke();
     }
   }
   ctx.restore();
@@ -598,6 +674,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
 
     if (scene.kind === "outro") {
       drawBackground(ctx, reading.preview.element);
+      drawElementTheme(ctx, reading.preview.element, elapsed);
       drawHand(ctx, (W - 320 * 1.05) / 2, 300, 1.05, {
         mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
       });
@@ -654,6 +731,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     }
 
     drawBackground(ctx, reading.preview.element);
+    drawElementTheme(ctx, reading.preview.element, elapsed);
     drawMotif(ctx, scene, progress, elapsed, reading.preview.element);
     if (scene.kind === "outline" && contour.length > 8 && geometry) {
       // No photo on this device, but the scan's own silhouette
