@@ -290,12 +290,33 @@ function drawHand(ctx: CanvasRenderingContext2D, x: number, y: number, scale: nu
       ctx.lineWidth = active ? 6 : 3.2;
       if (active) { ctx.shadowColor = LINE_COLORS[id] || GOLD; ctx.shadowBlur = 10; } else ctx.shadowBlur = 0;
       ctx.beginPath();
-      const upto = active ? Math.max(2, Math.floor(seg.length * Math.min(1, o.progress * 1.15))) : seg.length;
+      // The active line draws itself across most of the scene
+      // (never finishing early and sitting still), then a
+      // light keeps travelling along it.
+      const drawFrac = Math.min(1, Math.max(0, (o.progress - 0.03) / 0.8));
+      const upto = active ? Math.max(2, Math.floor(seg.length * drawFrac)) : seg.length;
       for (let i = 0; i < upto; i++) {
         const px = seg[i][0] * 320, py = seg[i][1] * 400;
         if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
       ctx.stroke();
+      if (active && seg.length >= 2) {
+        const travel = drawFrac >= 1 ? (o.pulse * 0.22) % 1 : drawFrac;
+        const pos = travel * (seg.length - 1);
+        const i0 = Math.floor(pos);
+        const i1 = Math.min(seg.length - 1, i0 + 1);
+        const ft = pos - i0;
+        const sx = (seg[i0][0] + (seg[i1][0] - seg[i0][0]) * ft) * 320;
+        const sy = (seg[i0][1] + (seg[i1][1] - seg[i0][1]) * ft) * 400;
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = "#fff3c4";
+        ctx.shadowColor = LINE_COLORS[id] || GOLD;
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
     }
   }
   ctx.globalAlpha = 1;
@@ -304,11 +325,21 @@ function drawHand(ctx: CanvasRenderingContext2D, x: number, y: number, scale: nu
   ctx.fillStyle = `rgba(211,171,74,${zoneAlpha.toFixed(3)})`;
   ctx.strokeStyle = GOLD;
   ctx.lineWidth = 2;
-  if (o.highlight === "fingers") {
-    for (const [cx, cy] of FINGERS) { ctx.beginPath(); ctx.ellipse(cx, cy, 15, 54, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
-  }
-  if (o.highlight === "fingertips") {
-    for (const [cx, cy] of TIPS) { ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+  if (o.highlight === "fingers" || o.highlight === "fingertips") {
+    // One finger at a time, in step with the details being
+    // shown — the rest stay faintly lit.
+    const zones = o.highlight === "fingers" ? FINGERS : TIPS;
+    const activeIdx = Math.min(zones.length - 1, Math.floor(o.progress * zones.length));
+    zones.forEach(([cx, cy], i) => {
+      const active = i === activeIdx;
+      ctx.globalAlpha = active ? 1 : 0.35;
+      ctx.beginPath();
+      if (o.highlight === "fingers") ctx.ellipse(cx, cy, 15, 54, 0, 0, Math.PI * 2);
+      else ctx.arc(cx, cy, active ? 15 + 2 * Math.sin(o.pulse * 5) : 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
   }
   if (o.highlight === "marks") {
     ctx.beginPath(); ctx.ellipse(176, 248, 52, 62, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -589,6 +620,95 @@ function drawElementTheme(ctx: CanvasRenderingContext2D, element: string, t: num
   ctx.restore();
 }
 
+/** Split a narration into short details — one idea at a
+ *  time, never a block of text (Adam, 2026-12-01). */
+function chunkNarration(text: string): string[] {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  const chunks: string[] = [];
+  for (const sentence of sentences) {
+    const clauses = sentence.split(/[,;:]\s+/).map((s) => s.trim()).filter(Boolean);
+    for (const clause of clauses) {
+      const words = clause.split(/\s+/).filter(Boolean);
+      if (words.length <= 8) { chunks.push(clause.replace(/[.!?]+$/, "")); continue; }
+      for (let i = 0; i < words.length; i += 7) {
+        chunks.push(words.slice(i, i + 7).join(" ").replace(/[.!?]+$/, ""));
+      }
+    }
+  }
+  return chunks.length ? chunks : [text];
+}
+
+/** Where on the hand each kind of detail comes from, in
+ *  320×400 chart space — the detail text sits by its section. */
+const SECTION_ANCHORS: Record<string, [number, number]> = {
+  heart: [200, 182], head: [180, 228], life: [118, 300], fate: [178, 252],
+  sun: [208, 222], mercury: [216, 282], mars: [120, 292], girdle: [186, 148],
+  marriage: [246, 184], rascettes: [180, 386], fingers: [186, 96],
+  fingertips: [186, 54], marks: [176, 250], lines: [180, 240], whole: [176, 240],
+};
+
+/** The current detail, inside the frame, beside the part of
+ *  the hand it comes from — one short detail at a time. */
+function drawDetailText(
+  ctx: CanvasRenderingContext2D,
+  scene: VideoScene,
+  progress: number,
+  hand: { x: number; y: number; scale: number; mirror: boolean },
+  traces: Record<string, Array<Array<[number, number]>>>,
+) {
+  if (!scene.narration || scene.kind === "intro" || scene.kind === "outro") return;
+  const chunks = chunkNarration(scene.narration);
+  const idx = Math.min(chunks.length - 1, Math.floor(progress * chunks.length));
+  const text = chunks[idx];
+  if (!text) return;
+  let anchor: [number, number] = SECTION_ANCHORS[scene.highlight] || SECTION_ANCHORS.whole;
+  const segs = traces[scene.highlight];
+  if (segs && segs.length) {
+    const longest = [...segs].sort((a, b) => b.length - a.length)[0];
+    if (longest && longest.length >= 2) {
+      const mid = longest[Math.floor(longest.length / 2)];
+      anchor = [mid[0] * 320, mid[1] * 400];
+    }
+  }
+  if (scene.highlight === "fingertips" || scene.highlight === "fingers") {
+    const zones = scene.highlight === "fingers" ? FINGERS : TIPS;
+    anchor = zones[Math.min(zones.length - 1, Math.floor(progress * zones.length))];
+  }
+  const ax = hand.x + (hand.mirror ? 320 - anchor[0] : anchor[0]) * hand.scale;
+  const ay = hand.y + anchor[1] * hand.scale;
+  ctx.save();
+  ctx.font = "600 27px Georgia, serif";
+  const lines = wrapText(ctx, text, 330);
+  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const boxW = Math.min(W - 48, textW + 36);
+  const boxH = lines.length * 34 + 24;
+  // Sit the pill beside the section, kept inside the frame.
+  let bx = ax + 26;
+  if (bx + boxW > W - 20) bx = ax - boxW - 26;
+  bx = Math.max(20, Math.min(W - 20 - boxW, bx));
+  const by = Math.max(180, Math.min(H - 140 - boxH, ay - boxH / 2));
+  ctx.strokeStyle = "rgba(211,171,74,.75)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx + (bx > ax ? 0 : boxW), by + boxH / 2);
+  ctx.stroke();
+  ctx.fillStyle = GOLD;
+  ctx.beginPath();
+  ctx.arc(ax, ay, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(16,9,26,.88)";
+  ctx.strokeStyle = GOLD;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#fdf6e3";
+  ctx.textAlign = "center";
+  lines.forEach((line, i) => ctx.fillText(line, bx + boxW / 2, by + 38 + i * 34));
+  ctx.restore();
+}
+
 function drawCaption(ctx: CanvasRenderingContext2D, scene: VideoScene, progress: number) {
   // Minimal on-screen text (Adam, 2026-12-01): the scene
   // title only — the narration is spoken, not printed.
@@ -626,6 +746,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     traceNorm: (reading.unlocked && reading.data?.traceNorm)
       || (reading.basic && reading.basicData?.traceNorm)
       || reading.preview.traceNorm || null,
+    lockedTitles: reading.preview.lockedTitles || [],
   }), [reading, tier]);
   const traces = (reading.unlocked && reading.data?.traceNorm)
     || (reading.basic && reading.basicData?.traceNorm)
@@ -672,8 +793,8 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   const sceneDuration = (scene: VideoScene): number => {
     if (scene.kind === "intro") return INTRO_SECONDS;
     const buf = buffersRef.current.get(scene.id);
-    if (buf) return buf.duration + 0.7;
-    return Math.max(scene.kind === "outline" ? 3.6 : 0, narrationSeconds(scene.narration));
+    if (buf) return buf.duration + 0.4;
+    return Math.max(scene.kind === "outline" ? 3.0 : 0, narrationSeconds(scene.narration));
   };
 
   useEffect(() => {
@@ -804,19 +925,34 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     if (scene.kind === "outro") {
       drawBackground(ctx, reading.preview.element);
       drawElementTheme(ctx, reading.preview.element, elapsed);
-      drawHand(ctx, (W - 320 * 1.05) / 2, 300, 1.05, {
+      const parts = scene.parts || [];
+      const outroScale = (parts.length ? 0.92 : 1.05) + 0.07 * progress;
+      drawHand(ctx, (W - 320 * outroScale) / 2, (parts.length ? 215 : 300) - 14 * progress, outroScale, {
         mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
       });
       ctx.textAlign = "center";
       ctx.fillStyle = "#fdf6e3";
       ctx.font = "700 54px Georgia, serif";
-      ctx.fillText("Palm Reading", W / 2, 880);
+      ctx.fillText("Palm Reading", W / 2, parts.length ? 740 : 880);
+      let ty = parts.length ? 740 : 880;
+      if (parts.length) {
+        // The parts this hand's full reading covers, named
+        // one at a time — never what they say.
+        ctx.font = "600 27px Georgia, serif";
+        parts.forEach((part, i) => {
+          ctx.globalAlpha = Math.min(1, Math.max(0, progress * (parts.length + 1) - i));
+          ctx.fillStyle = i % 2 ? "#fdf6e3" : GOLD;
+          ctx.fillText(`✦ ${part}`, W / 2, 795 + i * 38);
+        });
+        ctx.globalAlpha = 1;
+        ty = 795 + parts.length * 38;
+      }
       ctx.font = "32px Georgia, serif";
       ctx.fillStyle = GOLD;
-      ctx.fillText(tier === "locked" ? "Unlock your full reading" : "Scan your hand free", W / 2, 935);
+      ctx.fillText(tier === "locked" ? "Unlock your full reading" : "Scan your hand free", W / 2, ty + 55);
       ctx.font = "700 40px Georgia, serif";
       ctx.fillStyle = "#fdf6e3";
-      ctx.fillText("palm.eyeknow.app", W / 2, 1000);
+      ctx.fillText("palm.eyeknow.app", W / 2, ty + 120);
       drawCaption(ctx, scene, totalProgress);
       return;
     }
@@ -827,7 +963,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const img = photoImgRef.current;
       // The whole photo, never cropped: a cover fit cut the
       // hand (and its outline) off at the frame edges.
-      const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+      const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight) * (1 + 0.05 * progress);
       const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
       const dx = (W - dw) / 2, dy = (H - dh) / 2;
       ctx.save();
@@ -847,6 +983,14 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       ctx.shadowBlur = 8;
       strokeSmoothOutline(ctx, pts, progress * 1.12);
       ctx.shadowBlur = 0;
+      if (progress * 1.12 >= 1) {
+        // Drawn: keep a soft pulse travelling the outline.
+        ctx.globalAlpha = 0.35 + 0.3 * Math.sin(elapsed * 3);
+        ctx.lineWidth = 6;
+        strokeSmoothOutline(ctx, pts, 1);
+        ctx.globalAlpha = 1;
+      }
+      drawDetailText(ctx, scene, progress, { x: dx, y: dy, scale: dw / 320, mirror: false }, {});
       drawCaption(ctx, scene, totalProgress);
       return;
     }
@@ -913,10 +1057,19 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       ctx.setLineDash([]);
       ctx.restore();
     } else {
-      const zoom = scene.highlight === "fingers" || scene.highlight === "fingertips" ? 2.0 : 1.75;
-      drawHand(ctx, (W - 320 * zoom) / 2, zoom > 1.75 ? 165 : 230, zoom, {
+      // The hand breathes — a slow zoom and drift — so no
+      // scene ever sits still.
+      const baseZoom = scene.highlight === "fingers" || scene.highlight === "fingertips" ? 2.0 : 1.75;
+      const zoom = baseZoom * (1 + 0.02 * Math.sin(elapsed * 0.9));
+      const hx = (W - 320 * zoom) / 2;
+      const hy = (baseZoom > 1.75 ? 165 : 230) + 6 * Math.sin(elapsed * 0.7);
+      drawHand(ctx, hx, hy, zoom, {
         mirror, skinTone, traces: foundTraces, highlight: scene.highlight, progress, pulse: elapsed,
       });
+      drawDetailText(ctx, scene, progress, { x: hx, y: hy, scale: zoom, mirror }, foundTraces);
+    }
+    if (scene.kind === "outline") {
+      drawDetailText(ctx, scene, progress, { x: (W - 320 * 1.75) / 2, y: 230, scale: 1.75, mirror }, foundTraces);
     }
     drawCaption(ctx, scene, totalProgress);
   };
@@ -1035,8 +1188,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   return (
     <div className="video-overlay" role="dialog" aria-label="Your reading video">
       <div className="video-box">
-        <canvas ref={canvasRef} width={W} height={H} className="video-canvas" />
-        <p className="video-caption" aria-live="polite">{current?.narration || ""}</p>
+        <canvas ref={canvasRef} width={W} height={H} className="video-canvas" role="img" aria-label={current?.narration || "Your reading video"} />
         <div className="video-controls">
           {phase === "preparing" && <span className="video-note">Preparing your video…</span>}
           {(phase === "ready" || phase === "done") && (

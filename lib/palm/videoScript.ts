@@ -15,6 +15,9 @@ export interface VideoScene {
   /** Chart part to light up: whole, fingers, fingertips, marks,
    *  or a line id (heart, head, life, fate, sun, mercury…). */
   highlight: string;
+  /** Locked outro only: the parts of this hand the full
+   *  reading covers, named without their readings. */
+  parts?: string[];
 }
 
 export interface VideoInput {
@@ -29,6 +32,10 @@ export interface VideoInput {
    *  made only for a line with a real trace (Adam,
    *  2026-12-01: only show things that are found). */
   traceNorm?: Record<string, Array<Array<[number, number]>>> | null;
+  /** Titles of findings beyond the free five (locked tier):
+   *  names only, so the preview outro can say which parts of
+   *  the hand the full reading covers. */
+  lockedTitles?: string[];
 }
 
 const ABSENT = /not visible|absent|missing|unseen|could not be (seen|found|traced)|no .* (line )?(shows|found|visible)/i;
@@ -66,6 +73,37 @@ function clean(text: string): string {
   return text.replace(/\s+/g, " ").replace(/—/g, ", ").trim();
 }
 
+/** What each found line leads with, so the video can be
+ *  themed to what this person's reading actually shows
+ *  (Adam, 2026-12-01: each video personalized from the
+ *  reading). Only a found line can set the theme. */
+const LINE_THEME: Record<string, string> = {
+  heart: "love",
+  head: "clarity of mind",
+  life: "vitality",
+  fate: "purpose",
+  sun: "recognition",
+  mercury: "expression",
+  mars: "courage",
+  girdle: "sensitivity",
+  marriage: "partnership",
+  rascettes: "grounding",
+};
+
+function themeLineId(input: VideoInput): string | null {
+  const a = input.analysis ?? null;
+  if (a && a.lines) {
+    const present = LINE_ORDER
+      .filter((id) => a.lines[id] && lineFound(input, id))
+      .sort((x, y) => (a.lines[y].confidence || 0) - (a.lines[x].confidence || 0));
+    return present[0] || null;
+  }
+  const found = sortByConfidence(input.findings)
+    .map((f) => ({ f, id: lineIdForTitle(f.title) }))
+    .find((x) => x.id && lineFound(input, x.id) && !ABSENT.test(x.f.detail));
+  return found?.id || null;
+}
+
 export function buildVideoScript(input: VideoInput): VideoScene[] {
   const scenes: VideoScene[] = [];
   const a = input.analysis ?? null;
@@ -78,9 +116,12 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     highlight: "whole",
   });
 
+  const themeId = themeLineId(input);
+  const theme = themeId ? LINE_THEME[themeId] : null;
+
   scenes.push({
     id: "type", kind: "type", title: `${input.element} hand`,
-    narration: clean(`${input.handType}. ${firstSentence(input.summary)}`),
+    narration: clean(`${input.handType}. ${firstSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
   });
 
@@ -165,14 +206,43 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     }
   }
 
-  scenes.push({
-    id: "outro", kind: "outro",
-    title: input.tier === "locked" ? "What's inside" : "Palm Reading",
-    narration: input.tier === "locked"
-      ? "That is the quick look. Unlock the full reading for the mounts, the thumb and finger profiles, every line in full, and the signs and unions, all on your hand chart."
-      : "That is what your hand tells me. Share your reading, and let someone you love scan theirs, free, at palm dot eye know dot app.",
-    highlight: "whole",
-  });
+  if (input.tier === "locked") {
+    // Name the parts of THIS hand the full reading covers —
+    // titles only, nothing of what they say (Adam,
+    // 2026-12-01: go over the parts it has info about
+    // without giving the reading away).
+    const titles = [...input.findings.map((f) => f.title), ...(input.lockedTitles || [])];
+    const parts: string[] = [`Your ${input.element} hand`];
+    if (titles.some((t) => /finger|thumb|tip/i.test(t))) parts.push("Your fingers and tips");
+    const seenLines = new Set<string>();
+    for (const f of sortByConfidence(input.findings)) {
+      const id = lineIdForTitle(f.title);
+      if (id && lineFound(input, id) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || f.title); }
+    }
+    for (const t of input.lockedTitles || []) {
+      const id = lineIdForTitle(t);
+      if (id && lineFound(input, id) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || t); }
+    }
+    if (titles.some((t) => /mount/i.test(t))) parts.push("The mounts");
+    if (titles.some((t) => /mark|sign|cross|star|chinha|union/i.test(t))) parts.push("The signs in your palm");
+    const shown = parts.slice(0, 6);
+    const spoken = shown.map((p) => p.charAt(0).toLowerCase() + p.slice(1));
+    const list = spoken.length > 1
+      ? `${spoken.slice(0, -1).join(", ")}, and ${spoken[spoken.length - 1]}`
+      : spoken[0];
+    scenes.push({
+      id: "outro", kind: "outro", title: "What's inside",
+      narration: clean(`That is the quick look. Your full reading goes over ${list}. Unlock it to hear what each part says.`),
+      highlight: "whole",
+      parts: shown,
+    });
+  } else {
+    scenes.push({
+      id: "outro", kind: "outro", title: "Palm Reading",
+      narration: `That is what your hand tells me${theme ? ` — a hand led by ${theme}` : ""}. Share your reading, and let someone you love scan theirs, free, at palm dot eye know dot app.`,
+      highlight: "whole",
+    });
+  }
 
   return scenes;
 }
@@ -180,5 +250,5 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
 /** Rough spoken duration for a narration line, seconds. */
 export function narrationSeconds(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  return Math.max(2.2, words / 2.1 + 0.8);
+  return Math.max(2.0, words / 2.3 + 0.4);
 }
