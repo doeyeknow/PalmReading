@@ -19,6 +19,7 @@ import { buildSections, comparisonText } from "../lib/palm/reading";
 import { loadReadingPhoto } from "../lib/palm/readingPhotoStore";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
 import PhotoGapQuestions from "./PhotoGapQuestions";
+import ReadingVideo from "./ReadingVideo";
 import { ElementScene, FingerTips, HandChart, MiniHand, OUTLINE, PhotoLineOverlay, elementGlyph } from "./PalmChart";
 
 type Tab = "overview" | "hand" | "lines" | "signs" | "compare";
@@ -206,6 +207,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
      palm photo, when it has one, lets the hero chart flip
      between the illustration and the actual photograph. */
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [showVideo, setShowVideo] = useState(false);
   const [chartMode, setChartMode] = useState<"illustration" | "photo">("illustration");
   useEffect(() => {
     let alive = true;
@@ -504,7 +506,11 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
           <p className="sub">{p.handSide} hand · {p.handType}</p>
           <p className="verdict">{p.summary}</p>
           <div style={{ marginTop: 14 }}><span className="el-badge">{elementGlyph(p.element)} {p.element} hand — the elemental type</span></div>
-          <div style={{ marginTop: 12 }}><ListenButton lines={listenLines} /></div>
+          <div style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <ListenButton lines={listenLines} />
+            <button type="button" className="listen-btn" onClick={() => setShowVideo(true)}>🎬 Watch your reading video</button>
+          </div>
+          {showVideo && <ReadingVideo reading={reading} photoUrl={photoUrl} onClose={() => setShowVideo(false)} />}
         </div>
         {reading.unlocked && reading.data && chartBlock(reading.data.traceNorm, reading.data.handSide === "right", reading.data.skinTone ?? null, reading.data.photoOverlay ?? null)}
         {tier === "basic" && reading.basicData && chartBlock(reading.basicData.traceNorm, reading.basicData.handSide === "right", reading.basicData.skinTone ?? null, reading.basicData.photoOverlay ?? null)}
