@@ -37,7 +37,11 @@ export function detectOneRidge(
     return { pattern: null, confidence: null, reason: "this fingertip is too small in the photo to read its ridges" };
   if (win.clippedFrac > 0.25)
     return { pattern: null, confidence: null, reason: "this fingertip is cut off at the edge of the photo" };
-  const SIZE = 160;
+  /* 256px windows (was 160): with the close-up now captured
+     and gridded at higher resolution, each block carries
+     enough ridge pixels for the orientation field to hold
+     (Adam, 2026-12-01). */
+  const SIZE = 256;
   const src = canvas.getContext("2d", { willReadFrequently: true })!;
   const x0 = Math.round(win.cx - win.half), y0 = Math.round(win.cy - win.half);
   const side = Math.max(20, Math.round(win.half * 2));
@@ -64,7 +68,7 @@ export function detectOneRidge(
       blur[y * SIZE + x] = s / 9;
     }
   /* Sobel gradients, then a per-block structure tensor. */
-  const B = 10, NB = SIZE / B;
+  const B = 16, NB = SIZE / B;
   type Block = { e: number; coh: number; px: number; py: number; valid: boolean };
   const blocks: Block[] = [];
   let maxE = 0;

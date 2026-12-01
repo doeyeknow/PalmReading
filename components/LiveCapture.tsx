@@ -51,14 +51,14 @@ export type CaptureKind = "front" | "back" | "palmClose" | "fingersClose";
  * with skin; a fingertip row fills less of it; the guides differ
  * to match what the user is aiming at. */
 const KIND_CFG: Record<CaptureKind, { skinMin: number; guide: "hand" | "box" | "fingers"; seek: string; fit: "hand" | "fill" | "row"; sharpMin: number; stillMax: number }> = {
-  front: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Hold your palm up to the camera…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
-  back: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Back of your hand to the camera…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
+  front: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Move closer…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
+  back: { skinMin: HAND_SKIN_MIN, guide: "hand", seek: "Move closer…", fit: "hand", sharpMin: SHARP_MIN, stillMax: STILL_MAX },
   /* A palm close-up is mostly smooth skin: its Laplacian
      sharpness runs far below a whole hand's finger edges, so
      the whole-hand threshold starved this shot (Adam,
      2026-11-29: the second photo never took). */
-  palmClose: { skinMin: 0.42, guide: "box", seek: "Move in close — fill the frame with the center of your palm…", fit: "fill", sharpMin: 14, stillMax: 18 },
-  fingersClose: { skinMin: 0.27, guide: "fingers", seek: "Fingertips in a row along the top of the frame, palm side facing you…", fit: "row", sharpMin: 18, stillMax: 20 },
+  palmClose: { skinMin: 0.42, guide: "box", seek: "Move closer…", fit: "fill", sharpMin: 14, stillMax: 18 },
+  fingersClose: { skinMin: 0.27, guide: "fingers", seek: "Move closer…", fit: "row", sharpMin: 18, stillMax: 20 },
 };
 
 export default function LiveCapture({
@@ -191,7 +191,7 @@ export default function LiveCapture({
                photo (Adam, 2026-11-30). */
             const blob = await new IC(track).takePhoto({ fillLightMode: "flash" }).catch(() => new IC(track).takePhoto());
             const bmp = await createImageBitmap(blob);
-            const sc = Math.min(1, 2560 / Math.max(bmp.width, bmp.height));
+            const sc = Math.min(1, 4096 / Math.max(bmp.width, bmp.height));
             const pc = document.createElement("canvas");
             pc.width = Math.round(bmp.width * sc); pc.height = Math.round(bmp.height * sc);
             pc.getContext("2d")!.drawImage(bmp, 0, 0, pc.width, pc.height);
@@ -200,7 +200,7 @@ export default function LiveCapture({
         } catch { url = null; }
         if (!url) {
           const vw = video.videoWidth, vh = video.videoHeight;
-          const scale = Math.min(1, 1920 / Math.max(vw, vh));
+          const scale = Math.min(1, 2560 / Math.max(vw, vh));
           const c = document.createElement("canvas");
           c.width = Math.round(vw * scale); c.height = Math.round(vh * scale);
           c.getContext("2d")!.drawImage(video, 0, 0, c.width, c.height);
@@ -366,23 +366,13 @@ export default function LiveCapture({
         setProgress(0);
         const s: Status = hasHand ? "aligning" : "seeking";
         if (statusRef.current !== s) setStatusBoth(s);
-        /* The coaching line — the detector's numbers in words,
-           since there is no picture to aim by. */
-        if ((kind === "front" || kind === "back") && a.skinFrac >= 0.97) setCoach("Too close — back out a touch…");
-        else if (kind === "fingersClose" && a.skinFrac >= 0.05 && (a.skinTopY > 0.3 || a.skinCy > 0.46)) setCoach("Move your fingertips up — tips along the top of the frame…");
-        else if (kind === "fingersClose" && a.skinFrac >= 0.05 && a.skinTopY <= 0.015 && a.skinCy < 0.24) setCoach("Move your fingertips down a touch — keep the tips inside the frame…");
-        else if (baseHand && !closeEnough) {
-          if (zoomCapsRef.current && zoomRef.current < zoomCapsRef.current.max * 0.97)
-            setCoach("Hold it there — zooming in to fit your hand…");
-          else if (kind === "palmClose") setCoach("Closer — your palm should fill the whole frame, edge to edge…");
-          else setCoach("Closer — fingertips big, across the top of the frame…");
-        }
-        else if (kind === "fingersClose" && a.skinFrac >= 0.05) setCoach("Fingertips in a row along the top, palm side to the camera — tips big in the frame…");
-        else if (!hasHand && a.skinFrac >= cfg.skinMin) setCoach("I can see skin tones, but no hand — hold your palm up flat to the camera…");
-        else if (!hasHand && a.skinFrac >= 0.05) setCoach("Your hand's there — bring it closer, so it fills more of the frame…");
-        else if (!hasHand) setCoach(cfg.seek);
-        else if (diff > cfg.stillMax) setCoach("There's your hand — hold it still…");
-        else setCoach("There's your hand — hold it right there while it comes into focus…");
+        /* The coaching line (Adam, 2026-12-01): only move
+           closer, back out, or hold still while focusing. */
+        if (((kind === "front" || kind === "back") && a.skinFrac >= 0.97)
+          || (kind === "fingersClose" && a.skinFrac >= 0.05 && a.skinTopY <= 0.015 && a.skinCy < 0.24))
+          setCoach("Back out a touch…");
+        else if (hasHand) setCoach("Hold still while it focuses…");
+        else setCoach("Move closer…");
       }
     }
 
@@ -397,51 +387,66 @@ export default function LiveCapture({
           await new Promise((r) => setTimeout(r, 400 - sinceStop));
           if (cancelled) return;
         }
+        /* Highest resolution the phone offers (Adam,
+           2026-12-01): ask for 4K-class frames up front; the
+           track's own maximum is applied after start. */
+        const MAXRES = { width: { ideal: 3840 }, height: { ideal: 2160 } };
         const openCam = () => navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+          video: { facingMode: { ideal: "environment" }, ...MAXRES },
           audio: false,
         });
-        let stream = await openCam().catch(async () => {
-          await new Promise((r) => setTimeout(r, 700));
-          return openCam();
-        });
-        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
-        /* The torch lives on the back camera. If the browser
-           handed over the front one, ask once more, exactly —
-           and only give up the first stream once the back one
-           is actually in hand. */
-        try {
-          const st = stream.getVideoTracks()[0]?.getSettings?.() as { facingMode?: string } | undefined;
-          if (st?.facingMode === "user") {
-            const back = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { exact: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } },
-              audio: false,
-            }).catch(() => null);
-            if (back) { stream.getTracks().forEach((t) => t.stop()); stream = back; }
-          }
-        } catch { /* keep the first stream */ }
-        /* Close-ups want the macro lens (Adam, 2026-11-30: the
-           fingertip ridges weren't resolving). Pick it by
-           label only: probing each lens with extra camera
-           streams churned the HAL and stalled the close-up
-           steps (Adam, 2026-12-01). Phones that expose one
-           back stream simply keep it — the lens choice is
-           then the maker's. */
-        if (kind === "palmClose" || kind === "fingersClose") {
+        const isClose = kind === "palmClose" || kind === "fingersClose";
+        /* Close-ups try the macro camera first and fall back
+           to the regular camera (Adam, 2026-12-01). Picked
+           by label only — probing lenses with extra streams
+           churned the HAL and stalled these steps. */
+        const tryMacro = async (): Promise<MediaStream | null> => {
           try {
             const devices = await navigator.mediaDevices.enumerateDevices();
-            const cams = devices.filter((d) => d.kind === "videoinput" && !/front|user|face/i.test(d.label || ""));
-            const curId = (stream.getVideoTracks()[0]?.getSettings?.() as { deviceId?: string } | undefined)?.deviceId;
-            const pick = cams.find((d) => /macro/i.test(d.label || ""))?.deviceId ?? null;
-            if (pick && pick !== curId) {
-              const macro = await navigator.mediaDevices.getUserMedia({
-                video: { deviceId: { exact: pick }, width: { ideal: 1920 }, height: { ideal: 1440 } },
+            const pick = devices.find((d) => d.kind === "videoinput"
+              && /macro/i.test(d.label || "")
+              && !/front|user|face/i.test(d.label || ""))?.deviceId;
+            if (!pick) return null;
+            return await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: pick }, ...MAXRES },
+              audio: false,
+            }).catch(() => null);
+          } catch { return null; }
+        };
+        let stream: MediaStream | null = null;
+        if (isClose) stream = await tryMacro();
+        if (!stream) {
+          stream = await openCam().catch(async () => {
+            await new Promise((r) => setTimeout(r, 700));
+            return openCam();
+          });
+          if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
+          /* The torch lives on the back camera. If the browser
+             handed over the front one, ask once more, exactly —
+             and only give up the first stream once the back one
+             is actually in hand. */
+          try {
+            const st = stream.getVideoTracks()[0]?.getSettings?.() as { facingMode?: string } | undefined;
+            if (st?.facingMode === "user") {
+              const back = await navigator.mediaDevices.getUserMedia({
+                video: { facingMode: { exact: "environment" }, ...MAXRES },
                 audio: false,
               }).catch(() => null);
-              if (macro) { stream.getTracks().forEach((t) => t.stop()); stream = macro; }
+              if (back) { stream.getTracks().forEach((t) => t.stop()); stream = back; }
             }
-          } catch { /* keep the current stream */ }
+          } catch { /* keep the first stream */ }
+          /* Labels only appear once permission is granted, so
+             a first-ever close-up may only now be able to see
+             the macro lens — switch to it when it shows up. */
+          if (isClose) {
+            const macro = await tryMacro();
+            const curId = (stream.getVideoTracks()[0]?.getSettings?.() as { deviceId?: string } | undefined)?.deviceId;
+            const macroId = (macro?.getVideoTracks()[0]?.getSettings?.() as { deviceId?: string } | undefined)?.deviceId;
+            if (macro && macroId !== curId) { stream.getTracks().forEach((t) => t.stop()); stream = macro; }
+            else if (macro) macro.getTracks().forEach((t) => t.stop());
+          }
         }
+        if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         streamRef.current = stream;
         const video = videoRef.current;
@@ -462,7 +467,12 @@ export default function LiveCapture({
             zoom?: { min: number; max: number; step?: number };
             focusDistance?: { min: number };
             focusMode?: string[];
+            width?: { max: number };
+            height?: { max: number };
           };
+          /* Run at the track's own maximum resolution. */
+          if (caps.width?.max && caps.height?.max)
+            void applyCam({ width: caps.width.max, height: caps.height.max });
           if (caps.zoom && caps.zoom.max > caps.zoom.min)
             zoomCapsRef.current = { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0 };
           /* Continuous focus for every shot: forcing the
@@ -498,7 +508,7 @@ export default function LiveCapture({
   const statusText: Record<Status, string> = {
     starting: "Starting the camera…",
     seeking: coach || cfg.seek,
-    aligning: coach || "There's your hand — hold it steady and let it come into focus…",
+    aligning: coach || "Hold still while it focuses…",
     holding: "Hold still…",
     captured: "Got it.",
     blocked: blockedMsg,

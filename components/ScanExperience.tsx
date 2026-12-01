@@ -46,10 +46,10 @@ const STEPS: Array<{
     id: "palmClose",
     title: "Close-up of your palm",
     guidance:
-      "Now move in close to the same palm — fill the frame with the center of your palm, lines and all. This close view lets me follow your lines further than the wide photo can, and it is where your skin's own tones are sampled from.",
+      "Now move closer to the same palm, center of your palm to the camera. This close view lets me follow your lines further than the wide photo can, and it is where your skin's own tones are sampled from.",
     required: true,
     captureLabel: "Take the palm close-up",
-    sideTip: "Move in close — the center of your palm fills the frame.",
+    sideTip: "Move closer.",
   },
   {
     id: "fingersFront",

@@ -46,9 +46,9 @@ interface Grid {
   comp: { pixels: number[]; count: number; x0: number; y0: number; x1: number; y1: number };
 }
 
-async function prepGrid(photoDataUrl: string): Promise<Grid | null> {
+async function prepGrid(photoDataUrl: string, cap = 900): Promise<Grid | null> {
   const img = await loadImage(photoDataUrl);
-  const scale = Math.min(1, 900 / Math.max(img.width, img.height));
+  const scale = Math.min(1, cap / Math.max(img.width, img.height));
   const W0 = Math.max(120, Math.round(img.width * scale));
   const H0 = Math.max(120, Math.round(img.height * scale));
   const full = canvasOf(W0, H0);
@@ -352,7 +352,10 @@ export async function analyzeFingerCloseup(
   side: "front" | "back",
 ): Promise<CloseupResult | null> {
   try {
-    const g = await prepGrid(photoDataUrl);
+    /* The fingertip close-up is read at higher resolution:
+       at the 900px cap each fingertip window held too few
+       pixels for its ridges to resolve (Adam, 2026-12-01). */
+    const g = await prepGrid(photoDataUrl, 1600);
     if (!g) return null;
     const d = detectCloseupRuns(g);
     if (!d || d.runs.length !== 4) return { patterns: [], assigned: false, shapes: [] };
