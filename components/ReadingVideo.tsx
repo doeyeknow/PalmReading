@@ -638,74 +638,39 @@ function chunkNarration(text: string): string[] {
   return chunks.length ? chunks : [text];
 }
 
-/** Where on the hand each kind of detail comes from, in
- *  320×400 chart space — the detail text sits by its section. */
-const SECTION_ANCHORS: Record<string, [number, number]> = {
-  heart: [200, 182], head: [180, 228], life: [118, 300], fate: [178, 252],
-  sun: [208, 222], mercury: [216, 282], mars: [120, 292], girdle: [186, 148],
-  marriage: [246, 184], rascettes: [180, 386], fingers: [186, 96],
-  fingertips: [186, 54], marks: [176, 250], lines: [180, 240], whole: [176, 240],
-};
-
-/** The current detail, inside the frame, beside the part of
- *  the hand it comes from — one short detail at a time. */
+/** The current detail stays in a fixed box at the bottom
+ *  of the video — one short detail at a time (Adam,
+ *  2026-12-01). The hand section still lights up above it. */
 function drawDetailText(
   ctx: CanvasRenderingContext2D,
   scene: VideoScene,
   progress: number,
-  hand: { x: number; y: number; scale: number; mirror: boolean },
-  traces: Record<string, Array<Array<[number, number]>>>,
+  _hand: { x: number; y: number; scale: number; mirror: boolean },
+  _traces: Record<string, Array<Array<[number, number]>>>,
 ) {
   if (!scene.narration || scene.kind === "intro" || scene.kind === "outro") return;
   const chunks = chunkNarration(scene.narration);
   const idx = Math.min(chunks.length - 1, Math.floor(progress * chunks.length));
   const text = chunks[idx];
   if (!text) return;
-  let anchor: [number, number] = SECTION_ANCHORS[scene.highlight] || SECTION_ANCHORS.whole;
-  const segs = traces[scene.highlight];
-  if (segs && segs.length) {
-    const longest = [...segs].sort((a, b) => b.length - a.length)[0];
-    if (longest && longest.length >= 2) {
-      const mid = longest[Math.floor(longest.length / 2)];
-      anchor = [mid[0] * 320, mid[1] * 400];
-    }
-  }
-  if (scene.highlight === "fingertips" || scene.highlight === "fingers") {
-    const zones = scene.highlight === "fingers" ? FINGERS : TIPS;
-    anchor = zones[Math.min(zones.length - 1, Math.floor(progress * zones.length))];
-  }
-  const ax = hand.x + (hand.mirror ? 320 - anchor[0] : anchor[0]) * hand.scale;
-  const ay = hand.y + anchor[1] * hand.scale;
+  const boxX = 36;
+  const boxW = W - 72;
+  const boxH = 168;
+  const boxY = H - 252;
   ctx.save();
-  ctx.font = "600 27px Georgia, serif";
-  const lines = wrapText(ctx, text, 330);
-  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const boxW = Math.min(W - 48, textW + 36);
-  const boxH = lines.length * 34 + 24;
-  // Sit the pill beside the section, kept inside the frame.
-  let bx = ax + 26;
-  if (bx + boxW > W - 20) bx = ax - boxW - 26;
-  bx = Math.max(20, Math.min(W - 20 - boxW, bx));
-  const by = Math.max(180, Math.min(H - 140 - boxH, ay - boxH / 2));
-  ctx.strokeStyle = "rgba(211,171,74,.75)";
+  ctx.font = "600 30px Georgia, serif";
+  const lines = wrapText(ctx, text, boxW - 56).slice(0, 3);
+  ctx.fillStyle = "rgba(16,9,26,.9)";
+  ctx.strokeStyle = GOLD;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(ax, ay);
-  ctx.lineTo(bx + (bx > ax ? 0 : boxW), by + boxH / 2);
-  ctx.stroke();
-  ctx.fillStyle = GOLD;
-  ctx.beginPath();
-  ctx.arc(ax, ay, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "rgba(16,9,26,.88)";
-  ctx.strokeStyle = GOLD;
-  ctx.beginPath();
-  ctx.roundRect(bx, by, boxW, boxH, 14);
+  ctx.roundRect(boxX, boxY, boxW, boxH, 18);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = "#fdf6e3";
   ctx.textAlign = "center";
-  lines.forEach((line, i) => ctx.fillText(line, bx + boxW / 2, by + 38 + i * 34));
+  const firstBaseline = boxY + boxH / 2 - ((lines.length - 1) * 36) / 2 + 10;
+  lines.forEach((line, i) => ctx.fillText(line, W / 2, firstBaseline + i * 36));
   ctx.restore();
 }
 
@@ -760,6 +725,15 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       return true;
     }),
   );
+  // Lines appear only while that line is being talked
+  // about, and on the social cover frame (Adam, 2026-12-01).
+  const tracesForScene = (scene: VideoScene) => {
+    if (scene.kind === "cover") return foundTraces;
+    if (scene.kind === "line" && foundTraces[scene.highlight]) {
+      return { [scene.highlight]: foundTraces[scene.highlight] };
+    }
+    return {};
+  };
   const skinTone = (reading.unlocked && reading.data?.skinTone)
     || (reading.basic && reading.basicData?.skinTone)
     || reading.preview.skinTone || null;
@@ -905,7 +879,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       drawElementTheme(ctx, reading.preview.element, elapsed);
       const coverScale = 1.45 + 0.05 * progress;
       drawHand(ctx, (W - 320 * coverScale) / 2, 330, coverScale, {
-        mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
+        mirror, skinTone, traces: tracesForScene(scene), highlight: "whole", progress: 1, pulse: elapsed,
       });
       ctx.textAlign = "center";
       ctx.shadowColor = "rgba(0,0,0,.65)";
@@ -957,7 +931,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const parts = scene.parts || [];
       const outroScale = (parts.length ? 0.92 : 1.05) + 0.07 * progress;
       drawHand(ctx, (W - 320 * outroScale) / 2, (parts.length ? 215 : 300) - 14 * progress, outroScale, {
-        mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
+        mirror, skinTone, traces: tracesForScene(scene), highlight: "whole", progress: 1, pulse: elapsed,
       });
       ctx.textAlign = "center";
       ctx.fillStyle = "#fdf6e3";
@@ -1093,7 +1067,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const hx = (W - 320 * zoom) / 2;
       const hy = (baseZoom > 1.75 ? 165 : 230) + 6 * Math.sin(elapsed * 0.7);
       drawHand(ctx, hx, hy, zoom, {
-        mirror, skinTone, traces: foundTraces, highlight: scene.highlight, progress, pulse: elapsed,
+        mirror, skinTone, traces: tracesForScene(scene), highlight: scene.highlight, progress, pulse: elapsed,
       });
       drawDetailText(ctx, scene, progress, { x: hx, y: hy, scale: zoom, mirror }, foundTraces);
     }

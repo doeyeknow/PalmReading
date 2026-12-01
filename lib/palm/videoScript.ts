@@ -1,4 +1,4 @@
-import { firstSentence, sortByConfidence, type PalmAnalysis } from "./types";
+import { sortByConfidence, type PalmAnalysis } from "./types";
 
 /** The reading video's scene script (Adam, 2026-11-30): the
  *  hand is outlined first, then its type, then the fingers and
@@ -38,13 +38,21 @@ export interface VideoInput {
   lockedTitles?: string[];
 }
 
-const ABSENT = /not visible|absent|missing|unseen|could not be (seen|found|traced)|no .* (line )?(shows|found|visible)/i;
+const UNSEEN = /not visible|absent|missing|unseen|not seen|not found|not detected|not resolvable|unresolved|couldn['’]?t|could not|can['’]?t|cannot|don['’]?t see|do not see|isn['’]?t clear|not clear enough|too (faint|blurred|small|weak)|don['’]?t show clearly|doesn['’]?t show|no .* (line )?(shows|found|visible)|no pattern (is )?(guessed|claimed)|claim no pattern|never guessed|rather than guess|pass .* over/i;
+
+function firstSeenSentence(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  for (const sentence of sentences) {
+    if (!UNSEEN.test(sentence)) return sentence;
+  }
+  return "";
+}
 
 function lineFound(input: VideoInput, id: string): boolean {
   const a = input.analysis;
   if (a?.lines?.[id]) {
     const line = a.lines[id];
-    if (!line.detail || ABSENT.test(line.state || "") || ABSENT.test(line.detail)) return false;
+    if (!line.detail || UNSEEN.test(line.state || "") || !firstSeenSentence(line.detail)) return false;
   }
   if (input.traceNorm) {
     const segs = input.traceNorm[id];
@@ -100,7 +108,7 @@ function themeLineId(input: VideoInput): string | null {
   }
   const found = sortByConfidence(input.findings)
     .map((f) => ({ f, id: lineIdForTitle(f.title) }))
-    .find((x) => x.id && lineFound(input, x.id) && !ABSENT.test(x.f.detail));
+    .find((x) => x.id && lineFound(input, x.id) && firstSeenSentence(x.f.detail));
   return found?.id || null;
 }
 
@@ -133,7 +141,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
 
   scenes.push({
     id: "type", kind: "type", title: `${input.element} hand`,
-    narration: clean(`${input.handType}. ${firstSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
+    narration: clean(`${input.handType}. ${firstSeenSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
   });
 
@@ -143,17 +151,15 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     let narration = `Your fingers speak first: ${parts.join("; ")}.`;
     const ridges = (a.ridgePatterns || []).filter((r) => r.resolvable && r.pattern);
     if (ridges.length) {
-      narration += ` And where the ridges resolve, they form ${ridges.map((r) => `a ${r.pattern} on the ${r.finger}`).join(", ")}.`;
-    } else if (a.fingertipNote) {
-      narration += ` ${firstSentence(a.fingertipNote)}`;
+      narration += ` Your fingertips carry ${ridges.map((r) => `a ${r.pattern} on the ${r.finger}`).join(", ")}.`;
     }
     scenes.push({ id: "fingers", kind: "fingers", title: "Fingers & tips", narration: clean(narration), highlight: "fingertips" });
   } else {
-    const fingerFindings = input.findings.filter((f) => /finger|thumb|tip/i.test(f.title));
+    const fingerFindings = input.findings.filter((f) => /finger|thumb|tip/i.test(f.title) && firstSeenSentence(f.detail));
     if (fingerFindings.length) {
       scenes.push({
         id: "fingers", kind: "fingers", title: "Fingers & tips",
-        narration: clean(fingerFindings.slice(0, 2).map((f) => `${f.title}. ${firstSentence(f.detail)}`).join(" ")),
+        narration: clean(fingerFindings.slice(0, 2).map((f) => `${f.title}. ${firstSeenSentence(f.detail)}`).join(" ")),
         highlight: "fingertips",
       });
     }
@@ -168,29 +174,29 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     for (const line of ranked) {
       scenes.push({
         id: `line-${line.id}`, kind: "line", title: LINE_LABEL[line.id] || line.id,
-        narration: clean(`${LINE_LABEL[line.id] || line.id}. ${firstSentence(line.detail)}`),
+        narration: clean(`${LINE_LABEL[line.id] || line.id}. ${firstSeenSentence(line.detail)}`),
         highlight: line.id,
       });
     }
   } else {
     const lineFindings = sortByConfidence(input.findings)
       .map((f) => ({ f, id: lineIdForTitle(f.title) }))
-      .filter((x) => x.id && lineFound(input, x.id as string) && !ABSENT.test(x.f.detail))
+      .filter((x) => x.id && lineFound(input, x.id as string) && firstSeenSentence(x.f.detail))
       .slice(0, 4);
     for (const { f, id } of lineFindings) {
       scenes.push({
         id: `line-${id}`, kind: "line", title: f.title,
-        narration: clean(`${f.title}. ${firstSentence(f.detail)}`),
+        narration: clean(`${f.title}. ${firstSeenSentence(f.detail)}`),
         highlight: id as string,
       });
     }
     if (!lineFindings.length) {
       // No line-named findings at this tier: narrate the top
       // findings over the whole hand instead.
-      for (const f of sortByConfidence(input.findings).slice(0, 3)) {
+      for (const f of sortByConfidence(input.findings).filter((x) => firstSeenSentence(x.detail)).slice(0, 3)) {
         scenes.push({
           id: `finding-${f.title}`, kind: "line", title: f.title,
-          narration: clean(`${f.title}. ${firstSentence(f.detail)}`),
+          narration: clean(`${f.title}. ${firstSeenSentence(f.detail)}`),
           highlight: "lines",
         });
       }
@@ -208,11 +214,11 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
       highlight: "marks",
     });
   } else {
-    const signFindings = input.findings.filter((f) => /mark|sign|cross|star|chinha|union/i.test(f.title));
+    const signFindings = input.findings.filter((f) => /mark|sign|cross|star|chinha|union/i.test(f.title) && firstSeenSentence(f.detail));
     if (signFindings.length) {
       scenes.push({
         id: "signs", kind: "signs", title: "Signs & marks",
-        narration: clean(signFindings.slice(0, 2).map((f) => `${f.title}. ${firstSentence(f.detail)}`).join(" ")),
+        narration: clean(signFindings.slice(0, 2).map((f) => `${f.title}. ${firstSeenSentence(f.detail)}`).join(" ")),
         highlight: "marks",
       });
     }
@@ -229,7 +235,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     const seenLines = new Set<string>();
     for (const f of sortByConfidence(input.findings)) {
       const id = lineIdForTitle(f.title);
-      if (id && lineFound(input, id) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || f.title); }
+      if (id && lineFound(input, id) && firstSeenSentence(f.detail) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || f.title); }
     }
     for (const t of input.lockedTitles || []) {
       const id = lineIdForTitle(t);
