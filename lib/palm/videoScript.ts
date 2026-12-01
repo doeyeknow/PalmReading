@@ -9,7 +9,7 @@ import { firstSentence, sortByConfidence, type PalmAnalysis } from "./types";
 
 export interface VideoScene {
   id: string;
-  kind: "intro" | "outline" | "type" | "fingers" | "line" | "signs" | "outro";
+  kind: "cover" | "intro" | "outline" | "type" | "fingers" | "line" | "signs" | "outro";
   title: string;
   narration: string;
   /** Chart part to light up: whole, fingers, fingertips, marks,
@@ -107,6 +107,18 @@ function themeLineId(input: VideoInput): string | null {
 export function buildVideoScript(input: VideoInput): VideoScene[] {
   const scenes: VideoScene[] = [];
   const a = input.analysis ?? null;
+
+  // The cover frame social sites show as the video's image
+  // (Adam, 2026-12-01): "I have an Earth hand. See what's
+  // written in your palm…" — personalized to the reader's
+  // own element, and first in the video so it is the frame
+  // a feed picks up.
+  const article = /^[aeiou]/i.test(input.element) ? "an" : "a";
+  scenes.push({
+    id: "cover", kind: "cover",
+    title: `I have ${article} ${input.element} hand.`,
+    narration: "", highlight: "whole",
+  });
 
   scenes.push({ id: "intro", kind: "intro", title: "Palm Reading", narration: "", highlight: "whole" });
 

@@ -791,6 +791,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   const [note, setNote] = useState("");
 
   const sceneDuration = (scene: VideoScene): number => {
+    if (scene.kind === "cover") return 1.6;
     if (scene.kind === "intro") return INTRO_SECONDS;
     const buf = buffersRef.current.get(scene.id);
     if (buf) return buf.duration + 0.4;
@@ -895,6 +896,34 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     const duration = sceneDuration(scene);
     const progress = Math.min(1, elapsed / duration);
     const totalProgress = (idx + progress) / scenes.length;
+
+    if (scene.kind === "cover") {
+      // The frame social sites show as the video's image:
+      // the reader's own hand and element, big enough to
+      // read at feed size.
+      drawBackground(ctx, reading.preview.element);
+      drawElementTheme(ctx, reading.preview.element, elapsed);
+      const coverScale = 1.45 + 0.05 * progress;
+      drawHand(ctx, (W - 320 * coverScale) / 2, 330, coverScale, {
+        mirror, skinTone, traces: foundTraces, highlight: "whole", progress: 1, pulse: elapsed,
+      });
+      ctx.textAlign = "center";
+      ctx.shadowColor = "rgba(0,0,0,.65)";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#fdf6e3";
+      ctx.font = "700 62px Georgia, serif";
+      const titleLines = wrapText(ctx, scene.title, W - 90);
+      titleLines.forEach((line, i) => ctx.fillText(line, W / 2, 150 + i * 72));
+      ctx.font = "italic 600 36px Georgia, serif";
+      ctx.fillStyle = GOLD;
+      ctx.fillText("See what's written in your palm…", W / 2, 1010);
+      ctx.font = "700 30px Georgia, serif";
+      ctx.fillStyle = "#fdf6e3";
+      ctx.fillText("palm.eyeknow.app", W / 2, 1075);
+      ctx.shadowBlur = 0;
+      drawCaption(ctx, { ...scene, title: "", narration: "" }, totalProgress);
+      return;
+    }
 
     if (scene.kind === "intro") {
       drawBackground(ctx, reading.preview.element);
