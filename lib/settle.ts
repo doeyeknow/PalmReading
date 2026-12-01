@@ -27,6 +27,20 @@ export interface SettleOutcome {
   basic: boolean;
 }
 
+/** One reading for both palms: the paired hand (validated
+ *  at checkout creation and carried in the session
+ *  metadata) settles with the purchased hand. */
+async function markPair(session: SettleSession, kind: "basic" | "full"): Promise<void> {
+  const pairId = session.metadata?.pairId ?? "";
+  if (!pairId) return;
+  await query(
+    kind === "basic"
+      ? `UPDATE palm_readings SET basic = true, basic_at = now() WHERE reading_id = $1`
+      : `UPDATE palm_readings SET unlocked = true, unlocked_at = now() WHERE reading_id = $1`,
+    [pairId],
+  ).catch(() => {});
+}
+
 async function readingFlags(readingId: string): Promise<{ unlocked: boolean; basic: boolean }> {
   const rows = await query<{ unlocked: boolean; basic: boolean }>(
     `SELECT unlocked, basic FROM palm_readings WHERE reading_id = $1`,
@@ -58,6 +72,7 @@ export async function settleCheckoutSession(session: SettleSession): Promise<Set
         `UPDATE palm_readings SET basic = true, basic_at = now() WHERE reading_id = $1`,
         [readingId],
       );
+      await markPair(session, "basic");
     }
     return { settled: true, ...(await readingFlags(readingId)) };
   }
@@ -83,6 +98,7 @@ export async function settleCheckoutSession(session: SettleSession): Promise<Set
     `UPDATE palm_readings SET unlocked = true, unlocked_at = now() WHERE reading_id = $1`,
     [readingId],
   );
+  await markPair(session, "full");
   if (affiliateCode) {
     await recordAffiliateSale({
       code: affiliateCode,

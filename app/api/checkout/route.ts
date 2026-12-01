@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { dbConfigured, ensureSchema, hashClaimToken } from "@/lib/db";
+import { dbConfigured, ensureSchema, handSideOfRow, hashClaimToken } from "@/lib/db";
 import { getBasicPriceCents } from "@/lib/pricing";
 import { getStripe } from "@/lib/stripe";
 import { resolveFullPrice, resolveReadingRow } from "@/lib/checkoutResolve";
@@ -19,6 +19,8 @@ export async function POST(req: NextRequest) {
     claimToken?: string;
     kind?: string;
     ref?: string;
+    pairId?: string;
+    pairClaimToken?: string;
   } | null;
   const readingId = body?.readingId ?? "";
   const claimToken = body?.claimToken ?? "";
@@ -28,10 +30,25 @@ export async function POST(req: NextRequest) {
   const { row, userId } = await resolveReadingRow(req, readingId, claimToken);
   if (!row) return NextResponse.json({ error: "reading not found" }, { status: 404 });
 
+  // One reading for both palms: a validated opposite-side
+  // pair shares this purchase.
+  let pairId = "";
+  let pairUnlocked = false;
+  let pairBasic = false;
+  if (body?.pairId && body.pairId !== readingId) {
+    const pairRes = await resolveReadingRow(req, body.pairId, body.pairClaimToken ?? "");
+    const pairRow = pairRes.row;
+    if (pairRow && handSideOfRow(pairRow) && handSideOfRow(pairRow) !== handSideOfRow(row)) {
+      pairId = pairRow.reading_id;
+      pairUnlocked = pairRow.unlocked === true;
+      pairBasic = pairRow.basic === true;
+    }
+  }
+
   if (kind === "basic") {
-    if (row.unlocked === true) return NextResponse.json({ ok: true, alreadyUnlocked: true });
-    if (row.basic === true) return NextResponse.json({ ok: true, alreadyBasic: true });
-  } else if (row.unlocked === true) {
+    if (row.unlocked === true || pairUnlocked) return NextResponse.json({ ok: true, alreadyUnlocked: true });
+    if (row.basic === true || pairBasic) return NextResponse.json({ ok: true, alreadyBasic: true });
+  } else if (row.unlocked === true || pairUnlocked) {
     return NextResponse.json({ ok: true, alreadyUnlocked: true });
   }
 
@@ -74,6 +91,7 @@ export async function POST(req: NextRequest) {
       ],
       metadata: {
         readingId,
+        pairId,
         kind,
         priceCents: String(priceCents),
         affiliateCode: resolved.affiliateCode ?? "",

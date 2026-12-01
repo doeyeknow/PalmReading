@@ -166,6 +166,8 @@ export interface PalmBasicData {
 export interface ServerReading {
   id: string;
   createdAt: number;
+  /** The other palm of this one reading, when scanned. */
+  pairId?: string;
   unlocked: boolean;
   /** Basic tier ($3): top 5 findings in full + the hand chart. */
   basic?: boolean;

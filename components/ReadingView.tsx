@@ -159,6 +159,9 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
   const [promoMsg, setPromoMsg] = useState("");
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [other, setOther] = useState<ServerReading | null>(null);
+  /* One reading for both palms: which hand of the pair is
+     being shown. Null = the hand this page opened on. */
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [showGapQuestions, setShowGapQuestions] = useState(false);
   const [gapErr, setGapErr] = useState("");
   const [prices, setPrices] = useState<PriceInfo | null>(null);
@@ -211,9 +214,10 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
   const [chartMode, setChartMode] = useState<"illustration" | "photo">("illustration");
   useEffect(() => {
     let alive = true;
-    if (readingId) loadReadingPhoto(readingId).then((p) => { if (alive) setPhotoUrl(p); }).catch(() => {});
+    const id = activeId || readingId;
+    if (id) loadReadingPhoto(id).then((p) => { if (alive) setPhotoUrl(p); }).catch(() => {});
     return () => { alive = false; };
-  }, [readingId]);
+  }, [readingId, activeId]);
   useEffect(() => {
     const onScroll = () => setGuideOn(window.scrollY > 560);
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -290,9 +294,10 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
             if (r.giftDiscount) clearGiftToken();
           }
         }
-        /* Two-hand comparison: fetch the other hand's server preview, if any. */
+        /* The other palm of this one reading: the server's
+           pair when it names one, else this device's pairing. */
         const hands = getHands();
-        const otherId = Object.values(hands).find((id) => id !== readingId);
+        const otherId = r.pairId || Object.values(hands).find((id) => id !== readingId);
         if (otherId) {
           try { const o = await fetchReading(otherId); if (alive) setOther(o); } catch { /* comparison stays single-hand */ }
         }
@@ -412,18 +417,19 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
     );
   if (!reading) return null;
 
-  const p = reading.preview;
+  const active = other && activeId === other.id ? other : reading;
+  const p = active.preview;
   const listenLines = [
     "Come close, and let me see your hand. This is what I find written there.",
     p.summary,
-    ...(reading.unlocked && reading.data
-      ? reading.data.findings.map((f) => `${f.title}. ${f.detail}`)
-      : reading.basic && reading.basicData
-        ? reading.basicData.findings.map((f) => `${f.title}. ${f.detail}`)
+    ...(active.unlocked && active.data
+      ? active.data.findings.map((f) => `${f.title}. ${f.detail}`)
+      : active.basic && active.basicData
+        ? active.basicData.findings.map((f) => `${f.title}. ${f.detail}`)
         : p.topFindings.map((f) => `${f.title}. ${f.detail}`)),
     "That is what your hand tells me.",
   ];
-  const tier = tierOf(reading);
+  const tier = tierOf(active);
   const tabs: Array<[Tab, string, string]> = [
     ["overview", "Overview", "The hand & synthesis"],
     ["hand", "The Hand", "Shape, mounts, thumb, fingers"],
@@ -510,10 +516,25 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
             <ListenButton lines={listenLines} />
             <button type="button" className="listen-btn" onClick={() => setShowVideo(true)}>🎬 Watch your reading video</button>
           </div>
-          {showVideo && <ReadingVideo reading={reading} photoUrl={photoUrl} onClose={() => setShowVideo(false)} />}
+          {showVideo && <ReadingVideo reading={active} photoUrl={photoUrl} onClose={() => setShowVideo(false)} />}
+          {other ? (
+            <div className="chart-flip" role="group" aria-label="Hand" style={{ marginTop: 12 }}>
+              {[reading, other].map((h) => (
+                <button key={h.id} type="button" className={`chart-flip-btn${active.id === h.id ? " on" : ""}`} onClick={() => setActiveId(h.id)}>
+                  {String(h.preview.handSide || "").toLowerCase() === "left" ? "Left hand" : "Right hand"}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="soft" style={{ marginTop: 12 }}>
+              One reading covers both palms.{" "}
+              <a href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}`}>Scan your other hand</a>{" "}
+              to complete it — no second unlock.
+            </p>
+          )}
         </div>
-        {reading.unlocked && reading.data && chartBlock(reading.data.traceNorm, reading.data.handSide === "right", reading.data.skinTone ?? null, reading.data.photoOverlay ?? null)}
-        {tier === "basic" && reading.basicData && chartBlock(reading.basicData.traceNorm, reading.basicData.handSide === "right", reading.basicData.skinTone ?? null, reading.basicData.photoOverlay ?? null)}
+        {active.unlocked && active.data && chartBlock(active.data.traceNorm, active.data.handSide === "right", active.data.skinTone ?? null, active.data.photoOverlay ?? null)}
+        {tier === "basic" && active.basicData && chartBlock(active.basicData.traceNorm, active.basicData.handSide === "right", active.basicData.skinTone ?? null, active.basicData.photoOverlay ?? null)}
       </div>
       </Reveal>
 
@@ -584,7 +605,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
         <div className="lock-panel" id="lock-panel">
           <h3>Your reading continues from here</h3>
           <p><strong>Basic reading:</strong> your 5 most confident findings written out in full, plus your traced hand chart.</p>
-          <p><strong>Full reading:</strong> everything — the full hand section (mounts, thumb, tip-by-tip finger profiles with the Three Worlds), every line read in full, the markings and Samudrika chinha marks, unions and bracelets, the karma synthesis, and — when both hands are scanned — the two-hand comparison.</p>
+          <p><strong>Full reading:</strong> everything — the full hand section (mounts, thumb, tip-by-tip finger profiles with the Three Worlds), every line read in full, the markings and Samudrika chinha marks, unions and bracelets, the karma synthesis, and the two-hand comparison. One reading covers both palms — a single unlock opens both.</p>
           {checkoutMsg && <p className="scan-err">{checkoutMsg}</p>}
           <div style={{ display: "grid", gap: 10 }}>
             <button type="button" className="btn" disabled={checkingOut !== ""} onClick={() => unlock("basic")}>
@@ -602,12 +623,12 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
         </>
       )}
 
-      {tier === "basic" && reading.basicData && (
+      {tier === "basic" && active.basicData && (
         <>
           <Reveal level={2}>
           <div id="rsec-basic" className={`rsec${flashSection === "rsec-basic" ? " flash" : ""}`} data-handpart="whole" onClick={sectionTap("whole", "rsec-basic")}><div className="rsec-head"><TabIcon id="overview" size={26} /><div><p className="rk">Basic reading</p><h3>Your 5 most confident findings, in full</h3></div></div>
             <p>These are the points your scan saw most clearly, written out completely. The rest of your hand — the full hand section, every line in full, the marks and unions — waits in the full reading.</p>
-            {reading.basicData.findings.map((f) => (
+            {active.basicData.findings.map((f) => (
               <div key={f.title} style={{ marginTop: 14 }}>
                 <p style={{ margin: 0 }}><strong>{f.title}</strong>{typeof f.confidence === "number" ? <span className="soft"> · confidence {f.confidence}</span> : null}</p>
                 <p style={{ marginTop: 4 }}>{f.detail}</p>
@@ -618,7 +639,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
           <Reveal level={3}>
           <div className="lock-panel" id="lock-panel">
             <h3>The full reading is still locked</h3>
-            <p>Everything beyond these five findings: the mounts, thumb and finger profiles in full, every line read completely, markings, chinha, unions and bracelets, the karma synthesis, and the two-hand comparison when both hands are scanned.</p>
+            <p>Everything beyond these five findings: the mounts, thumb and finger profiles in full, every line read completely, markings, chinha, unions and bracelets, the karma synthesis, and the two-hand comparison. One reading covers both palms — a single unlock opens both.</p>
             {checkoutMsg && <p className="scan-err">{checkoutMsg}</p>}
             <button type="button" className="btn primary" disabled={checkingOut !== ""} onClick={() => unlock("full")}>
               {checkingOut === "full" ? "Opening checkout…" : `Unlock the full reading — ${money(prices?.fullCents ?? 599)}`}
@@ -635,7 +656,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
         </>
       )}
 
-      {reading.unlocked && reading.data && (
+      {active.unlocked && active.data && (
         <>
           <Reveal level={2}>
           <div className="note"><strong>On timing:</strong> when I mention an age, I am estimating where that point falls along the line. On the Life line I count in roughly seven-year steps from where the line starts: each step stands for a phase of life — childhood, the teens, the twenties, and so on — so a mark partway along the line is read as a turning point in that phase, such as a move, a change in energy, or a new direction. On the Fate line, the numbers mark life stages in your work and direction: below the Head line is the early years of finding your footing, where it crosses the Head line is read as about age 35 — the stage where choices and responsibilities usually take shape — and where it crosses the Heart line as about age 50, the later stage where family, relationships, and what matters most carry more weight. These ages are rough guides, not exact dates — check them against something you already know happened before you rely on one.</div>
@@ -645,7 +666,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
                a sitting where some were skipped). The full
                report is never blocked — this only offers to add
                them, in place, via PATCH. */
-            const d = reading.data!;
+            const d = active.data!;
             const missing = [d.dominantHand, d.thumbFlexibility, d.palmFirmness].filter((v) => v == null).length;
             if (missing === 0) return null;
             if (showGapQuestions) {
@@ -689,14 +710,14 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
               return (
                 <div className="tabpane" role="tabpanel">
                   <div id="rsec-compare-0" className={`rsec${flashSection === "rsec-compare-0" ? " flash" : ""}`} data-handpart="whole" onClick={sectionTap("whole", "rsec-compare-0")}><div className="rsec-head"><TabIcon id="compare" size={26} /><div><p className="rk">Two Hands</p><h3>Dominant vs inherited</h3></div></div>
-                    <p>{comparisonText(reading.data, other?.data ?? null)}</p>
+                    <p>{comparisonText(reading.data ?? null, other?.data ?? null)}</p>
                     {other && <p className="soft">Other hand: {other.preview.handType} — {other.preview.summary}</p>}
-                    {!other?.unlocked && other && <p className="note">The other hand’s full detail stays locked until its own report is unlocked.</p>}
+                    {!other?.unlocked && other && <p className="note">Both palms are one reading — a single unlock opens the full detail for both.</p>}
                   </div>
                 </div>
               );
             }
-            const sections = buildSections(reading.data!)[tab as "overview" | "hand" | "lines" | "signs"];
+            const sections = buildSections(active.data!)[tab as "overview" | "hand" | "lines" | "signs"];
             return (
               <div className="tabpane" role="tabpanel">
                 {sections.map((s, idx) => {
@@ -751,7 +772,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
         </>
       )}
       <div className={`hand-guide${guideOn ? " on" : ""}${guideDim ? " dim" : ""}${guideFlash ? " flash" : ""}`} aria-hidden="true">
-        <MiniHand part={guidePart} mirror={p.handSide === "right"} traceNorm={reading.data?.traceNorm ?? reading.basicData?.traceNorm ?? p.traceNorm ?? null} skinTone={reading.data?.skinTone ?? reading.basicData?.skinTone ?? p.skinTone ?? null} />
+        <MiniHand part={guidePart} mirror={p.handSide === "right"} traceNorm={active.data?.traceNorm ?? active.basicData?.traceNorm ?? p.traceNorm ?? null} skinTone={active.data?.skinTone ?? active.basicData?.skinTone ?? p.skinTone ?? null} />
       </div>
     </div>
   );

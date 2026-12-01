@@ -57,7 +57,7 @@ function HandSlot({ side, reading }: { side: "left" | "right"; reading?: MyReadi
     return (
       <div className="dash-hand missing">
         <p className="dash-hand-side">{side === "left" ? "Left hand" : "Right hand"}</p>
-        <div className="dash-missing">Not scanned</div>
+        <div className="dash-missing">Not scanned yet — one reading covers both palms</div>
         <a className="btn" href={`/scan?side=${side}`}>Scan {side} hand</a>
       </div>
     );
@@ -70,9 +70,8 @@ function HandSlot({ side, reading }: { side: "left" | "right"; reading?: MyReadi
         <HandChart traceNorm={p.traceNorm || {}} mirror={side === "right"} skinTone={p.skinTone} />
       </div>
       <p className="dash-hand-type">{elementGlyph(p.element || "")} {p.handType || "Hand reading"}</p>
-      <p className="soft">{fmtDate(reading.createdAt)} · {statusOf(reading)} · {p.findingCount || 0} findings</p>
+      <p className="soft">{fmtDate(reading.createdAt)} · {p.findingCount || 0} findings</p>
       {p.summary && <p className="dash-summary">{p.summary}</p>}
-      <a className="btn primary" href={`/reading?id=${encodeURIComponent(reading.id)}`}>Open reading</a>
     </div>
   );
 }
@@ -154,6 +153,9 @@ export default function Dashboard() {
             <div className="dash-hands">
               <HandSlot side="left" reading={row.left} />
               <HandSlot side="right" reading={row.right} />
+            </div>
+            <div className="cam-actions">
+              <a className="btn primary" href={`/reading?id=${encodeURIComponent(row.primary.id)}`}>Open reading</a>
             </div>
           </article>
         );

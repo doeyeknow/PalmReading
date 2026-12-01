@@ -111,7 +111,7 @@ export default function HomePage() {
               <li>The full Hand section: mounts, thumb, tip-by-tip finger profiles &amp; the Three Worlds</li>
               <li>Every line read in full — Heart, Head, Life, Fate, Sun, Mercury, Mars, Girdle</li>
               <li>Markings, Samudrika chinha marks, unions &amp; bracelets, karma synthesis</li>
-              <li>The animated reading sequence, and the two-hand comparison when both hands are scanned</li>
+              <li>One reading for both palms, with the two-hand comparison included</li>
               <li>Downloadable full reading to keep</li>
             </ul>
             <div className="cta-row">

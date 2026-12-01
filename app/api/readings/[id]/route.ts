@@ -6,10 +6,46 @@ import {
   PalmReadingRow,
   dbConfigured,
   ensureSchema,
+  handSideOfRow,
   hashClaimToken,
   query,
   toReadingResponse,
 } from "@/lib/db";
+
+const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount`;
+
+/** The other palm of this one reading (Adam, 2026-12-01:
+ *  one reading for both palms). Ownership of the pair must
+ *  be proven the same way as the main row: the signed-in
+ *  owner's opposite-side reading, or a guest pair whose
+ *  claim token the caller supplies. */
+async function resolvePair(
+  req: NextRequest,
+  row: PalmReadingRow,
+  userId: string | null,
+): Promise<{ unlocked: boolean; basic: boolean; pairId: string } | null> {
+  const side = handSideOfRow(row);
+  if (!side) return null;
+  const flags = (r: PalmReadingRow) => ({ unlocked: r.unlocked === true, basic: r.basic === true, pairId: r.reading_id });
+  if (userId) {
+    const owned = await query<PalmReadingRow>(
+      `SELECT ${ROW_COLS} FROM palm_readings WHERE user_id = $1 AND reading_id <> $2 ORDER BY created_at DESC LIMIT 12`,
+      [userId, row.reading_id],
+    );
+    const pair = owned.find((r) => handSideOfRow(r) && handSideOfRow(r) !== side);
+    return pair ? flags(pair) : null;
+  }
+  const pairId = req.nextUrl.searchParams.get("pair") ?? "";
+  const pairClaim = req.nextUrl.searchParams.get("pairClaim") ?? "";
+  if (!pairId || !pairClaim || pairId === row.reading_id) return null;
+  const guest = await query<PalmReadingRow>(
+    `SELECT ${ROW_COLS} FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
+    [pairId, hashClaimToken(pairClaim)],
+  );
+  const pair = guest[0];
+  if (!pair || handSideOfRow(pair) === side || !handSideOfRow(pair)) return null;
+  return flags(pair);
+}
 
 export const dynamic = "force-dynamic";
 
@@ -28,20 +64,26 @@ export async function GET(
   const user = await getSessionUser(req).catch(() => null);
   if (user) {
     const owned = await query<PalmReadingRow>(
-      `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+      `SELECT ${ROW_COLS}
        FROM palm_readings WHERE user_id = $1 AND reading_id = $2`,
       [user.id, params.id],
     );
-    if (owned[0]) return NextResponse.json(toReadingResponse(owned[0]));
+    if (owned[0]) {
+      const pair = await resolvePair(req, owned[0], user.id).catch(() => null);
+      return NextResponse.json(toReadingResponse(owned[0], pair));
+    }
   }
   const claim = req.nextUrl.searchParams.get("claim") ?? "";
   if (claim) {
     const guest = await query<PalmReadingRow>(
-      `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+      `SELECT ${ROW_COLS}
        FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
       [params.id, hashClaimToken(claim)],
     );
-    if (guest[0]) return NextResponse.json(toReadingResponse(guest[0]));
+    if (guest[0]) {
+      const pair = await resolvePair(req, guest[0], null).catch(() => null);
+      return NextResponse.json(toReadingResponse(guest[0], pair));
+    }
   }
   return NextResponse.json({ error: "reading not found" }, { status: 404 });
 }

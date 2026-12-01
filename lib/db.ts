@@ -377,24 +377,32 @@ export interface PalmReadingRow {
  *  is true; `basicData` (top 5 findings in full + hand chart)
  *  when the `basic` column is true; otherwise the preview only.
  *  Both flags come from COLUMNS, never from the stored JSON. */
-export function toReadingResponse(row: PalmReadingRow): {
+export function toReadingResponse(
+  row: PalmReadingRow,
+  pair?: { unlocked: boolean; basic: boolean; pairId: string } | null,
+): {
   id: string;
   createdAt: number;
   unlocked: boolean;
   basic: boolean;
   giftDiscount: boolean;
+  pairId?: string;
   preview: PalmPreview;
   data?: unknown;
   basicData?: unknown;
 } {
-  const unlocked = row.unlocked === true;
-  const basic = row.basic === true;
+  // One reading for both palms (Adam, 2026-12-01): the
+  // paired hand's tier counts for this hand too — one
+  // unlock covers both palms.
+  const unlocked = row.unlocked === true || pair?.unlocked === true;
+  const basic = row.basic === true || pair?.basic === true;
   const out: {
     id: string;
     createdAt: number;
     unlocked: boolean;
     basic: boolean;
     giftDiscount: boolean;
+    pairId?: string;
     preview: PalmPreview;
     data?: unknown;
     basicData?: unknown;
@@ -404,9 +412,16 @@ export function toReadingResponse(row: PalmReadingRow): {
     unlocked,
     basic,
     giftDiscount: row.gift_discount === true,
+    ...(pair ? { pairId: pair.pairId } : {}),
     preview: derivePreview(row.data),
   };
   if (unlocked) out.data = sortDataFindings(row.data);
   else if (basic) out.basicData = deriveBasicData(row.data);
   return out;
+}
+
+/** The hand side a stored row belongs to, from its data. */
+export function handSideOfRow(row: PalmReadingRow): "left" | "right" | null {
+  const s = String(derivePreview(row.data).handSide || "").toLowerCase();
+  return s === "left" || s === "right" ? s : null;
 }
