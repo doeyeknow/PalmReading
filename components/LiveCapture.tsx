@@ -36,8 +36,13 @@ import { isNativeApp, setNativeTorch } from "../lib/palm/nativeTorch";
 
 type Status = "starting" | "seeking" | "aligning" | "holding" | "captured" | "blocked";
 
-const SAMPLE_W = 192, SAMPLE_H = 144;
+const SAMPLE_LONG = 192;
 const HOLD_MS = 850;
+/* When the last capture stream stopped, so the next step's
+   camera open can give the phone's camera HAL a beat to
+   release it instead of racing it (Adam, 2026-12-01:
+   close-up steps stalled after the previous shot). */
+let lastStreamStopAt = 0;
 
 export type CaptureKind = "front" | "back" | "palmClose" | "fingersClose";
 
@@ -131,7 +136,13 @@ export default function LiveCapture({
     const handSince = { current: 0 };
     const blackFrames = { current: 0 };
     const sample = document.createElement("canvas");
-    sample.width = SAMPLE_W; sample.height = SAMPLE_H;
+    /* The sample canvas matches the video's own aspect, set
+       on the first frame: cover-cropping a portrait stream
+       into 4:3 measured only the middle band, so fingertips
+       placed "along the top of the frame" sat outside the
+       sampled region and the close-up gates could never see
+       them (Adam, 2026-12-01). */
+    const sampleDims = { w: 0, h: 0 };
     const sctx = sample.getContext("2d", { willReadFrequently: true })!;
 
     function stopLoop() {
@@ -236,13 +247,18 @@ export default function LiveCapture({
       const video = videoRef.current;
       if (!video || doneRef.current) return;
       if (video.readyState < 2 || !video.videoWidth) return;
-      /* Cover-fit the frame into the sample canvas. */
-      const vr = video.videoWidth / video.videoHeight, sr = SAMPLE_W / SAMPLE_H;
-      let sw = video.videoWidth, sh = video.videoHeight, sx = 0, sy = 0;
-      if (vr > sr) { sw = sh * sr; sx = (video.videoWidth - sw) / 2; } else { sh = sw / sr; sy = (video.videoHeight - sh) / 2; }
-      sctx.drawImage(video, sx, sy, sw, sh, 0, 0, SAMPLE_W, SAMPLE_H);
-      const img = sctx.getImageData(0, 0, SAMPLE_W, SAMPLE_H);
-      const a = assessFrame(img.data, SAMPLE_W, SAMPLE_H);
+      /* Sample the WHOLE frame at the video's own aspect. */
+      const vr = video.videoWidth / video.videoHeight;
+      const sw = vr >= 1 ? SAMPLE_LONG : Math.max(48, Math.round(SAMPLE_LONG * vr));
+      const sh = vr >= 1 ? Math.max(48, Math.round(SAMPLE_LONG / vr)) : SAMPLE_LONG;
+      if (sampleDims.w !== sw || sampleDims.h !== sh) {
+        sampleDims.w = sw; sampleDims.h = sh;
+        sample.width = sw; sample.height = sh;
+        prevGray.current = null;
+      }
+      sctx.drawImage(video, 0, 0, sw, sh);
+      const img = sctx.getImageData(0, 0, sw, sh);
+      const a = assessFrame(img.data, sw, sh);
       if (a.black) {
         blackFrames.current++;
         if (blackFrames.current > 25) {
@@ -258,7 +274,7 @@ export default function LiveCapture({
         if (torchRef.current.tries % 6 === 0) void tryTorch();
         if (torchRef.current.tries > 30) setFlash((f) => (f === "on" ? f : "na"));
       }
-      const gray = toGray(img.data, SAMPLE_W * SAMPLE_H);
+      const gray = toGray(img.data, sw * sh);
       const diff = prevGray.current ? frameDiff(gray, prevGray.current) : 999;
       prevGray.current = gray;
       /* A hand is one connected, hand-shaped region that did
@@ -276,7 +292,15 @@ export default function LiveCapture({
          instead of hunting. */
       tickN.current++;
       const zc = zoomCapsRef.current;
-      if (zc && tickN.current % 3 === 0 && a.compShare >= 0.5 && a.compFrac >= 0.05 && a.compW > 0.05) {
+      /* Once the hand is close enough the zoom freezes: every
+         zoom step rescales the frame, spiking the stillness
+         diff and starving the hold (Adam, 2026-12-01). */
+      const closeEnough = kind === "palmClose"
+        ? a.compW >= 0.8 && a.compFrac >= 0.45
+        : kind === "fingersClose"
+          ? a.skinTop >= 0.48 && a.skinFrac >= 0.3 && a.compTop <= 0.15
+          : true;
+      if (!closeEnough && zc && tickN.current % 3 === 0 && a.compShare >= 0.5 && a.compFrac >= 0.05 && a.compW > 0.05) {
         const ratio = cfg.fit === "fill"
           ? 1.3 / a.compW
           : cfg.fit === "row"
@@ -310,11 +334,6 @@ export default function LiveCapture({
          needs fingertips crowding the top band. These are judged
          in the current (possibly zoomed) view, so once the zoom
          has fitted the hand, close is simply true. */
-      const closeEnough = kind === "palmClose"
-        ? a.compW >= 0.8 && a.compFrac >= 0.45
-        : kind === "fingersClose"
-          ? a.skinTop >= 0.48 && a.skinFrac >= 0.3 && a.compTop <= 0.15
-          : true;
       const hasHand = baseHand && closeEnough;
       setGuideVisible(a.skinFrac >= 0.05 && a.compFrac >= 0.02);
       const ready = hasHand && a.sharpness >= cfg.sharpMin && diff <= cfg.stillMax;
@@ -334,7 +353,7 @@ export default function LiveCapture({
          fail-soft, a stuck camera is not. */
       if (hasHand) { if (!handSince.current) handSince.current = performance.now(); }
       else handSince.current = 0;
-      if (!ready && hasHand && diff <= 40 && handSince.current && performance.now() - handSince.current > 7000) capture();
+      if (!ready && hasHand && handSince.current && performance.now() - handSince.current > 7000) capture();
       if (ready) {
         if (!holdStart.current) holdStart.current = performance.now();
         const holdMs = grew.current ? HOLD_MS : 2200;
@@ -370,9 +389,21 @@ export default function LiveCapture({
     (async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error("nocamera");
-        let stream = await navigator.mediaDevices.getUserMedia({
+        /* Give the camera HAL a beat after the previous
+           step's stream stopped; reopening instantly races
+           the release on Samsung phones. */
+        const sinceStop = Date.now() - lastStreamStopAt;
+        if (lastStreamStopAt && sinceStop < 400) {
+          await new Promise((r) => setTimeout(r, 400 - sinceStop));
+          if (cancelled) return;
+        }
+        const openCam = () => navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } },
           audio: false,
+        });
+        let stream = await openCam().catch(async () => {
+          await new Promise((r) => setTimeout(r, 700));
+          return openCam();
         });
         if (cancelled) { stream.getTracks().forEach((t) => t.stop()); return; }
         /* The torch lives on the back camera. If the browser
@@ -390,32 +421,18 @@ export default function LiveCapture({
           }
         } catch { /* keep the first stream */ }
         /* Close-ups want the macro lens (Adam, 2026-11-30: the
-           fingertip ridges weren't resolving). Where the phone
-           exposes its lenses as separate cameras, pick the one
-           labelled macro, else the back camera that focuses
-           closest. Phones that expose one back stream simply
-           keep it — the lens choice is then the maker's. */
+           fingertip ridges weren't resolving). Pick it by
+           label only: probing each lens with extra camera
+           streams churned the HAL and stalled the close-up
+           steps (Adam, 2026-12-01). Phones that expose one
+           back stream simply keep it — the lens choice is
+           then the maker's. */
         if (kind === "palmClose" || kind === "fingersClose") {
           try {
             const devices = await navigator.mediaDevices.enumerateDevices();
             const cams = devices.filter((d) => d.kind === "videoinput" && !/front|user|face/i.test(d.label || ""));
             const curId = (stream.getVideoTracks()[0]?.getSettings?.() as { deviceId?: string } | undefined)?.deviceId;
-            let pick: string | null = cams.find((d) => /macro/i.test(d.label || ""))?.deviceId ?? null;
-            if (!pick && cams.length > 1) {
-              let bestMin = Infinity;
-              for (const d of cams.slice(0, 4)) {
-                if (cancelled) break;
-                const probe = await navigator.mediaDevices.getUserMedia({
-                  video: { deviceId: { exact: d.deviceId }, width: { ideal: 640 }, height: { ideal: 480 } },
-                  audio: false,
-                }).catch(() => null);
-                if (!probe) continue;
-                const caps = (probe.getVideoTracks()[0]?.getCapabilities?.() ?? {}) as { focusDistance?: { min: number } };
-                const min = caps.focusDistance?.min;
-                probe.getTracks().forEach((t) => t.stop());
-                if (typeof min === "number" && min < bestMin) { bestMin = min; pick = d.deviceId; }
-              }
-            }
+            const pick = cams.find((d) => /macro/i.test(d.label || ""))?.deviceId ?? null;
             if (pick && pick !== curId) {
               const macro = await navigator.mediaDevices.getUserMedia({
                 video: { deviceId: { exact: pick }, width: { ideal: 1920 }, height: { ideal: 1440 } },
@@ -473,6 +490,7 @@ export default function LiveCapture({
       stopLoop();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
+      lastStreamStopAt = Date.now();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
