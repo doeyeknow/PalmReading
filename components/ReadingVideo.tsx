@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
 import { buildVideoScript, narrationSeconds, type VideoScene } from "../lib/palm/videoScript";
 import { LINE_COLORS, OUTLINE } from "./PalmChart";
@@ -728,7 +729,6 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const photoImgRef = useRef<HTMLImageElement | null>(null);
-  const shareAfterRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const outlineLenRef = useRef(1600);
@@ -740,9 +740,16 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   const [note, setNote] = useState("");
 
   const sceneDuration = (scene: VideoScene): number => {
-    if (scene.kind === "cover") return 1.6;
+    if (scene.kind === "cover") return tier === "locked" ? 1.2 : 1.6;
     if (scene.kind === "intro") return INTRO_SECONDS;
     const buf = buffersRef.current.get(scene.id);
+    if (tier === "locked") {
+      // The preview runs no longer than 15 seconds
+      // (Adam, 2026-12-01): brisk pacing, voice sped up.
+      if (buf) return buf.duration / 1.15 + 0.2;
+      const words = scene.narration.trim().split(/\s+/).filter(Boolean).length;
+      return Math.max(1.6, words / 3.0 + 0.2);
+    }
     if (buf) return buf.duration + 0.4;
     return Math.max(scene.kind === "outline" ? 3.0 : 0, narrationSeconds(scene.narration));
   };
@@ -817,6 +824,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
         void actx.resume();
         const src = actx.createBufferSource();
         src.buffer = buf;
+        src.playbackRate.value = tier === "locked" ? 1.15 : 1;
         src.connect(actx.destination);
         if (audioDest) src.connect(audioDest);
         src.start();
@@ -829,7 +837,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const u = new SpeechSynthesisUtterance(scene.narration.replace(/—/g, ", "));
       const voice = fortuneVoice();
       if (voice) u.voice = voice;
-      u.rate = 0.88;
+      u.rate = tier === "locked" ? 1.15 : 0.88;
       u.pitch = 0.82;
       synth.speak(u);
     } catch { /* captions carry it */ }
@@ -1123,48 +1131,41 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
       const blob = new Blob(chunksRef.current, { type: "video/webm" });
       setDownloadUrl(URL.createObjectURL(blob));
       setPhase("done");
-      setNote(voiceService ? "Your video is ready — voice included." : "Your video is ready to share.");
-      if (shareAfterRef.current) {
-        shareAfterRef.current = false;
-        void shareBlob(blob);
-      }
+      setNote(voiceService ? "Your video is ready — voice included." : "Your video is ready to save.");
     };
     recordingRef.current = true;
     recorder.start(250);
     runPlayback(audioDest);
   };
 
-  /** Share the video file through the device share sheet
-   *  (social apps included); falls back to saving the file. */
-  const shareBlob = async (blob: Blob) => {
+  /* Sharing sends the video's page, never a file the
+     person must download first (Adam, 2026-12-01). */
+  const shareVideo = async () => {
+    const url = `${window.location.origin}/v/${reading.id}`;
+    const article = /^[aeiou]/i.test(reading.preview.element) ? "an" : "a";
+    const title = `I have ${article} ${reading.preview.element} hand.`;
     try {
-      const file = new File([blob], "palm-reading.webm", { type: "video/webm" });
-      const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
-      if (nav.canShare && nav.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: "My Palm Reading", text: "My hand, read aloud — palm.eyeknow.app" });
+      if (navigator.share) {
+        await navigator.share({ title, text: "See what's written in your palm…", url });
         return;
       }
-    } catch { /* fall through to download */ }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "palm-reading.webm";
-    a.click();
-  };
-
-  const shareVideo = async () => {
-    if (downloadUrl) {
-      const blob = await (await fetch(downloadUrl)).blob();
-      await shareBlob(blob);
-      return;
+      throw new Error("no share sheet");
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setNote("Link copied — paste it anywhere to share your video.");
+      } catch {
+        setNote(url);
+      }
     }
-    shareAfterRef.current = true;
-    record();
   };
 
   const current = scenes[sceneIdx];
-  return (
-    <div className="video-overlay" role="dialog" aria-label="Your reading video">
+  // A popup modal above everything else (Adam,
+  // 2026-12-01): portalled to the body so no page
+  // stacking context can sit over it.
+  return createPortal(
+    <div className="video-overlay" role="dialog" aria-modal="true" aria-label="Your reading video">
       <div className="video-box">
         <canvas ref={canvasRef} width={W} height={H} className="video-canvas" role="img" aria-label={current?.narration || "Your reading video"} />
         <div className="video-controls">
@@ -1191,6 +1192,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
           <p className="video-note">The voice plays aloud here; the shared video carries the pictures and titles.</p>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

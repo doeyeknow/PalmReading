@@ -659,7 +659,6 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
       {active.unlocked && active.data && (
         <>
           <Reveal level={2}>
-          <div className="note"><strong>On timing:</strong> when I mention an age, I am estimating where that point falls along the line. On the Life line I count in roughly seven-year steps from where the line starts: each step stands for a phase of life — childhood, the teens, the twenties, and so on — so a mark partway along the line is read as a turning point in that phase, such as a move, a change in energy, or a new direction. On the Fate line, the numbers mark life stages in your work and direction: below the Head line is the early years of finding your footing, where it crosses the Head line is read as about age 35 — the stage where choices and responsibilities usually take shape — and where it crosses the Heart line as about age 50, the later stage where family, relationships, and what matters most carry more weight. These ages are rough guides, not exact dates — check them against something you already know happened before you rely on one.</div>
           {(() => {
             /* Photo-gap prompt: whenever the reading is missing any
                of the three self-reported answers (old readings, or

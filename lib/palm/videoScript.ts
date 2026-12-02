@@ -62,6 +62,27 @@ function firstHighlightSentence(text: string): string {
   return "";
 }
 
+/** Up to `n` sentences about what was seen, for the full
+ *  reading's longer scenes. */
+function seenSentences(text: string, n: number): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  const picked: string[] = [];
+  for (const sentence of sentences) {
+    if (UNSEEN.test(sentence)) continue;
+    picked.push(sentence);
+    if (picked.length >= n) break;
+  }
+  return picked.join(" ");
+}
+
+/** Trim to at most `n` words at a word boundary (the
+ *  15-second preview budget, Adam, 2026-12-01). */
+function capWords(text: string, n: number): string {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length <= n) return words.join(" ");
+  return words.slice(0, n).join(" ").replace(/[,;:—-]+$/, "");
+}
+
 function lineFound(input: VideoInput, id: string): boolean {
   const a = input.analysis;
   if (a?.lines?.[id]) {
@@ -143,11 +164,15 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     narration: "", highlight: "whole",
   });
 
-  scenes.push({ id: "intro", kind: "intro", title: "Palm Reading", narration: "", highlight: "whole" });
+  // The preview is a 15-second teaser (Adam, 2026-12-01):
+  // no intro clip, short narrations throughout.
+  if (!locked) scenes.push({ id: "intro", kind: "intro", title: "Palm Reading", narration: "", highlight: "whole" });
 
   scenes.push({
     id: "outline", kind: "outline", title: "Your hand",
-    narration: clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, and it has a story to tell.`),
+    narration: locked
+      ? "Come close. See your hand."
+      : clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, and it has a story to tell.`),
     highlight: "whole",
   });
 
@@ -157,8 +182,8 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   scenes.push({
     id: "type", kind: "type", title: `${input.element} hand`,
     narration: locked
-      ? clean(`You have ${article} ${input.element} hand. ${firstHighlightSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`)
-      : clean(`${input.handType}. ${firstSeenSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
+      ? clean(`You have ${article} ${input.element} hand. ${capWords(firstHighlightSentence(input.summary), 4)}`)
+      : clean(`${input.handType}. ${seenSentences(input.summary, 2)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
   });
 
@@ -183,15 +208,16 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     }
   }
 
-  // Lines, most confident first — four in a full reading,
-  // three highlights in the preview.
-  const lineCap = locked ? 3 : 4;
+  // Lines, most confident first — five in a full reading
+  // (1-2 minutes, Adam, 2026-12-01), two highlights in
+  // the 15-second preview.
+  const lineCap = locked ? 2 : input.tier === "unlocked" ? 5 : 4;
   const lineNarration = (label: string, id: string, detail: string): string => {
-    if (!locked) return clean(`${label}. ${firstSeenSentence(detail)}`);
+    if (!locked) return clean(`${label}. ${seenSentences(detail, input.tier === "unlocked" ? 3 : 2)}`);
     const highlight = firstHighlightSentence(detail);
     return clean(highlight
-      ? `${label}. ${highlight}`
-      : `${label}. It is one of the clearest threads in your hand, and it speaks to ${LINE_THEME[id] || "your story"}.`);
+      ? `${label}. ${capWords(highlight, 5)}`
+      : `${label}. It speaks to ${LINE_THEME[id] || "your story"}.`);
   };
   if (a && a.lines) {
     const present = LINE_ORDER
@@ -225,7 +251,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
         .slice(0, 3)) {
         scenes.push({
           id: `finding-${f.title}`, kind: "line", title: f.title,
-          narration: clean(`${f.title}. ${locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)}`),
+          narration: clean(`${f.title}. ${locked ? capWords(firstHighlightSentence(f.detail), 5) : seenSentences(f.detail, 2)}`),
           highlight: "lines",
         });
       }
@@ -244,12 +270,13 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     });
   } else {
     const signFindings = input.findings.filter((f) => /mark|sign|cross|star|chinha|union/i.test(f.title)
-      && (locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)));
-    if (signFindings.length) {
+      && firstSeenSentence(f.detail));
+    // The 15-second preview has no room for a signs scene.
+    if (signFindings.length && !locked) {
       scenes.push({
         id: "signs", kind: "signs", title: "Signs & marks",
-        narration: clean(signFindings.slice(0, locked ? 1 : 2)
-          .map((f) => `${f.title}. ${locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)}`).join(" ")),
+        narration: clean(signFindings.slice(0, input.tier === "unlocked" ? 3 : 2)
+          .map((f) => `${f.title}. ${seenSentences(f.detail, 2)}`).join(" ")),
         highlight: "marks",
       });
     }
@@ -274,13 +301,9 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     if (titles.some((t) => /mount/i.test(t))) parts.push("The mounts");
     if (titles.some((t) => /mark|sign|cross|star|chinha|union/i.test(t))) parts.push("The signs in your palm");
     const shown = parts.slice(0, 6);
-    const spoken = shown.map((p) => p.charAt(0).toLowerCase() + p.slice(1));
-    const list = spoken.length > 1
-      ? `${spoken.slice(0, -1).join(", ")}, and ${spoken[spoken.length - 1]}`
-      : spoken[0];
     scenes.push({
       id: "outro", kind: "outro", title: "What's inside",
-      narration: clean(`That is the quick look, just the highlights. Your full reading goes over ${list}. Unlock it to hear the whole story your hand tells.`),
+      narration: "Unlock it to hear your whole story.",
       highlight: "whole",
       parts: shown,
     });

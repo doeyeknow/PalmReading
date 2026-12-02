@@ -469,7 +469,7 @@ export function tracePathDP(
       const x = pt[0] + nx * off, y = pt[1] + ny * off;
       const dark = darkAt(x, y);
       const inside = insideAt ? insideAt(x, y) : true;
-      const cost = (1 - dark) * 1.6 + (Math.abs(off) / range) * 0.18 + (inside ? 0 : 2.5) + (dark < 0.18 ? 0.55 : 0);
+      const cost = (1 - dark) * 1.6 + (Math.abs(off) / range) * 0.18 + (inside ? 0 : 2.5) + (dark < 0.12 ? 0.55 : 0);
       return { x, y, dark, inside, cost };
     });
   });
@@ -896,15 +896,36 @@ export async function analyzePalm(
         gs[p] = clamp(hl[p] + 1.15 * (hl[p] - bFine[p]) + 0.55 * (hl[p] - bMid[p]), 0, 255);
     }
     const blur = (R: number): Float32Array => blurOf(gs, R);
-    /* Multi-scale local valleys: fine creases answer to the
-       small radius, broad shading dips to the large one. */
-    const bgS = blur(13), bgM = blur(26), bgL = blur(52);
+    /* Crease field (Adam, 2026-12-01: the traced lines do
+       not match his hand): only thin local valleys count.
+       The old field also rewarded absolute darkness and
+       broad large-radius dips, so finger shadows, web
+       shading and palm-edge shading outscored the real
+       creases and the tracers drew fragments on them. A
+       crease is a narrow dip below its immediate skin;
+       broad shading follows the small-radius blur and
+       scores near zero here. */
+    const bgS = blur(9), bgM = blur(20);
     for (let p = 0; p < cw * ch; p++) {
-      const abs = clamp((175 - gs[p]) / 110, 0, 1);
-      const locS = clamp((bgS[p] - gs[p]) / 34, 0, 1);
-      const locM = clamp((bgM[p] - gs[p]) / 46, 0, 1);
-      const locL = clamp((bgL[p] - gs[p]) / 58, 0, 1);
-      darkF[p] = Math.max(abs, locS, locM, locL);
+      const locS = clamp((bgS[p] - gs[p]) / 26, 0, 1);
+      const locM = clamp((bgM[p] - gs[p]) / 40, 0, 1);
+      darkF[p] = Math.max(locS, locM * 0.85);
+    }
+    /* Lighting-adaptive gain: a dim photo's real creases
+       sit far below fixed thresholds. Scale the field so
+       its strong crease responses land near 0.8; the
+       ridge test still decides what gets drawn. */
+    {
+      const vals: number[] = [];
+      for (let p = 0; p < cw * ch; p++) if (darkF[p] > 0.02) vals.push(darkF[p]);
+      if (vals.length > 50) {
+        vals.sort((a, b) => a - b);
+        const p98 = vals[Math.floor(vals.length * 0.98)];
+        if (p98 > 0.05) {
+          const gain = clamp(0.8 / p98, 1, 3);
+          if (gain > 1.01) for (let p = 0; p < cw * ch; p++) darkF[p] = Math.min(1, darkF[p] * gain);
+        }
+      }
     }
   }
   /* The webs, MEASURED from this hand (Adam's palm photo,
@@ -917,6 +938,7 @@ export async function analyzePalm(
      "absent" and the chart fell back to the textbook paths.
      The measured fraction now anchors the chart mapping. */
   let webRowMask = -1;
+  let fingerSpan: { l: number; r: number } | null = null;
   {
     /* Webs from the finger gaps themselves (Adam, 2026-11-30):
        the old fill crossing fired at 31% of his photo — finger
@@ -927,24 +949,25 @@ export async function analyzePalm(
        each gap's centre column down until skin fills it. */
     const hhMask = Math.max(1, comp.y1 - comp.y0);
     const colFill = new Array(dw).fill(0);
-    const bandTop = comp.y0, bandBot = comp.y0 + Math.round(hhMask * 0.18);
+    const bandTop = comp.y0, bandBot = comp.y0 + Math.round(hhMask * 0.22);
     for (let y = bandTop; y <= bandBot; y++)
       for (let x = comp.x0; x <= comp.x1; x++) if (mask[y * dw + x]) colFill[x]++;
     const bandH = Math.max(1, bandBot - bandTop + 1);
     const runs: Array<{ x0: number; x1: number }> = [];
     let rs = -1;
     for (let x = comp.x0; x <= comp.x1 + 1; x++) {
-      const on = x <= comp.x1 && colFill[x] >= bandH * 0.45;
+      const on = x <= comp.x1 && colFill[x] >= bandH * 0.3;
       if (on && rs < 0) rs = x;
       if (!on && rs >= 0) { if (x - rs >= 4) runs.push({ x0: rs, x1: x - 1 }); rs = -1; }
     }
     const fingers = runs.sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)).slice(0, 4).sort((a, b) => a.x0 - b.x0);
+    if (fingers.length >= 3) fingerSpan = { l: fingers[0].x0, r: fingers[fingers.length - 1].x1 };
     /* Webs = where the finger runs merge into one palm run.
        A fixed gap-centre column closes early on leaning
        fingers, so count runs per row instead (small mask gaps
        closed, the thumb's separate run ignored). */
     let mergedRow = -1;
-    if (fingers.length >= 3) {
+    if (fingers.length >= 2) {
       const wwM = Math.max(1, comp.x1 - comp.x0);
       let solid = 0, seenFingers = false;
       for (let y = comp.y0 + Math.round(hhMask * 0.15); y <= comp.y0 + Math.round(hhMask * 0.68); y++) {
@@ -957,10 +980,23 @@ export async function analyzePalm(
         }
         if (inRun && comp.x1 - runStart >= 5) rowRuns.push({ x0: runStart, x1: comp.x1 });
         /* The thumb (left in this frame) is its own run in the
-           middle rows; it never counts as a finger. */
-        const fingerRuns = rowRuns.filter((r) => (r.x0 + r.x1) / 2 >= comp.x0 + wwM * 0.2);
-        if (fingerRuns.length >= 3) seenFingers = true;
-        if (seenFingers && fingerRuns.length <= 1) { solid++; if (solid >= 5) { mergedRow = y - 4; break; } }
+           middle rows; it never counts as a finger. Runs
+           overlapping the finger span are fingers (Adam,
+           2026-12-01: the old 20%-of-width centre filter
+           dropped the index finger on diagonal hands and
+           called the webs a fifth of the hand too high).
+           The webs row must also be a solid palm row. */
+        const fingerRuns = fingerSpan
+          ? rowRuns.filter((r) => r.x1 >= fingerSpan.l - 4)
+          : rowRuns.filter((r) => (r.x0 + r.x1) / 2 >= comp.x0 + wwM * 0.2);
+        if (fingerRuns.length >= 2) seenFingers = true;
+        let solidRow = fingerRuns.length <= 1;
+        if (solidRow && fingerSpan) {
+          let fill = 0;
+          for (let x = fingerSpan.l; x <= fingerSpan.r; x++) if (mask[y * dw + x]) fill++;
+          solidRow = fill >= (fingerSpan.r - fingerSpan.l + 1) * 0.7;
+        }
+        if (seenFingers && solidRow) { solid++; if (solid >= 5) { mergedRow = y - 4; break; } }
         else solid = 0;
       }
     }
@@ -971,10 +1007,10 @@ export async function analyzePalm(
       const width = comp.x1 - comp.x0 + 1;
       for (let y = comp.y0; y <= comp.y1; y++) {
         const frac = (y - comp.y0) / hhMask;
-        if (frac < 0.22 || frac > 0.62) { solidRun = 0; continue; }
+        if (frac < 0.3 || frac > 0.62) { solidRun = 0; continue; }
         let fill = 0;
         for (let x = comp.x0; x <= comp.x1; x++) if (mask[y * dw + x] > 0) fill++;
-        if (fill > width * 0.55) { solidRun++; if (solidRun >= 3) { webRowMask = y - 2; break; } }
+        if (fill > width * 0.72) { solidRun++; if (solidRun >= 3) { webRowMask = y - 2; break; } }
         else solidRun = 0;
       }
     }
@@ -990,25 +1026,52 @@ export async function analyzePalm(
      the web row; points outside that range extrapolate. */
   let palmLeft = 0, palmRight = cw - 1;
   {
-    /* Centreline + width over the palm rows (Adam, 2026-11-30):
-       edges taken at the web row of a diagonal hand put the
-       mapped centre a fifth of the palm off its real centre.
-       The median row midpoint and width across the palm body
-       anchor the mapping where the lines actually sit. */
+    /* Palm edges from the widest skin run just below the
+       webs (Adam, 2026-12-01: traces sat shifted off his
+       creases). The old centreline+width over the lower
+       palm rows anchored the mapping on the wrist-narrowed
+       body, shifting every corridor sideways. The chart's
+       palm body (x 110..255) is the palm at the webs, so
+       measure there: median widest-run extents over the
+       band below the web row (the thumb's separate run
+       never wins widest). */
     const hhM = Math.max(1, comp.y1 - comp.y0);
-    const centers: number[] = [], widths: number[] = [];
-    for (let y = comp.y0 + Math.round(hhM * 0.45); y <= comp.y0 + Math.round(hhM * 0.9); y++) {
-      let mn = Infinity, mx2 = -Infinity;
-      for (let x = comp.x0; x <= comp.x1; x++) if (mask[y * dw + x]) { if (x < mn) mn = x; if (x > mx2) mx2 = x; }
-      if (mn !== Infinity && mx2 - mn >= 20) { centers.push((mn + mx2) / 2); widths.push(mx2 - mn); }
+    const bandTop = webRowMask >= 0 ? webRowMask : comp.y0 + Math.round(hhM * 0.4);
+    const lefts: number[] = [], rights: number[] = [];
+    for (let y = bandTop; y <= Math.min(comp.y1, bandTop + Math.round(hhM * 0.18)); y++) {
+      let bestL = -1, bestR = -1, runStart = -1, gap = 0;
+      for (let x = comp.x0; x <= comp.x1 + 1; x++) {
+        const on = x <= comp.x1 && !!mask[y * dw + x];
+        if (on) { if (runStart < 0) runStart = x; gap = 0; }
+        else if (runStart >= 0) {
+          gap++;
+          if (gap > 2) {
+            const runEnd = x - gap;
+            if (runEnd - runStart > bestR - bestL) { bestL = runStart; bestR = runEnd; }
+            runStart = -1; gap = 0;
+          }
+        }
+      }
+      if (runStart >= 0 && comp.x1 - runStart > bestR - bestL) { bestL = runStart; bestR = comp.x1; }
+      if (bestR - bestL >= 20) { lefts.push(bestL); rights.push(bestR); }
     }
-    if (centers.length >= 5) {
-      centers.sort((a, b) => a - b); widths.sort((a, b) => a - b);
-      const center = (centers[Math.floor(centers.length / 2)] / dw) * W0 - cx0;
-      const width = (widths[Math.floor(widths.length / 2)] / dw) * W0;
-      if (width >= cw * 0.3) {
-        palmLeft = Math.max(0, Math.round(center - width / 2));
-        palmRight = Math.min(cw - 1, Math.round(center + width / 2));
+    if (fingerSpan) {
+      /* The chart's palm body spans index-finger edge to
+         pinky edge; the finger runs give exactly that,
+         thumb-free. */
+      const left = (fingerSpan.l / dw) * W0 - cx0;
+      const right = (fingerSpan.r / dw) * W0 - cx0;
+      if (right - left >= cw * 0.3) {
+        palmLeft = Math.max(0, Math.round(left));
+        palmRight = Math.min(cw - 1, Math.round(right));
+      }
+    } else if (lefts.length >= 5) {
+      lefts.sort((a, b) => a - b); rights.sort((a, b) => a - b);
+      const left = (lefts[Math.floor(lefts.length / 2)] / dw) * W0 - cx0;
+      const right = (rights[Math.floor(rights.length / 2)] / dw) * W0 - cx0;
+      if (right - left >= cw * 0.3) {
+        palmLeft = Math.max(0, Math.round(left));
+        palmRight = Math.min(cw - 1, Math.round(right));
       }
     }
   }
@@ -1031,31 +1094,28 @@ export async function analyzePalm(
       if (mx < 0 || my < 0 || mx >= dw || my >= dh || !mask[my * dw + mx]) return 0;
       return darkF[y * cw + x];
     };
+    /* Score the corridor CENTERLINE only (Adam,
+       2026-12-01): taking the max over a ±12px band let
+       finger-web shading pull the whole mapping onto
+       itself. The measured webs anchor the search; the
+       calibration may only nudge it. */
     const corridorScore = (webF: number, left: number, right: number): number => {
       let sum = 0, n = 0;
       for (const id of ["heart", "head", "life", "fate", "sun", "mercury"]) {
         const pts = PATHS[id];
         for (let i = 0; i < pts.length; i++) {
           const [x, y] = pts[i];
-          const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
-          let dx = next[0] - prev[0], dy = next[1] - prev[1];
-          const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-          let dk = 0;
-          for (let off = -12; off <= 12; off += 4) dk = Math.max(dk, sampleAt(x - dy * off, y + dx * off, webF, left, right));
-          sum += dk; n++;
+          sum += sampleAt(x, y, webF, left, right); n++;
         }
       }
       return n ? sum / n : 0;
     };
     let bestScore = corridorScore(webFrac, palmLeft, palmRight);
     let bestWeb = webFrac, bestL = palmLeft, bestR = palmRight;
-    /* The web anchor is searched over the anatomically
-       plausible band (finger length is roughly 40-50% of the
-       hand's height), not just around the mask estimate —
-       mask web detection is unreliable on diagonal hands. */
-    for (let webF = 0.34; webF <= 0.5401; webF += 0.02) {
-      for (const dl of [-0.12, -0.06, 0, 0.06, 0.12]) {
-        for (const dr of [-0.12, -0.06, 0, 0.06, 0.12]) {
+    const measuredWeb = webFrac;
+    for (let webF = measuredWeb - 0.05; webF <= measuredWeb + 0.0501; webF += 0.01) {
+      for (const dl of [-0.06, -0.03, 0, 0.03, 0.06]) {
+        for (const dr of [-0.06, -0.03, 0, 0.03, 0.06]) {
           const left = Math.max(0, palmLeft + dl * cw), right = Math.min(cw - 1, palmRight + dr * cw);
           if (right - left < cw * 0.3) continue;
           const s = corridorScore(webF, left, right);
@@ -1449,13 +1509,35 @@ export async function analyzePalm(
     const candScore = (cand: Array<Array<[number, number]>>, cov: number): number => {
       const count = cand.reduce((n, sg) => n + sg.length, 0);
       const mean = meanNorm(cand);
-      return count >= 6 && mean >= 0.19 ? count * Math.max(0, mean - 0.13) * (0.45 + Math.min(1, cov)) : -1;
+      return count >= 6 && mean >= 0.13 ? count * Math.max(0, mean - 0.08) * (0.45 + Math.min(1, cov)) : -1;
     };
     const candidates = [
       { segs: walked, score: candScore(walked, walkLine(id).coverage) },
       { segs, score: candScore(segs, pts.length ? segs.reduce((n, sg) => n + sg.length, 0) / pts.length : 0) },
       { segs: dpSegs, score: candScore(dpSegs, dpLine(id).coverage) },
     ].filter((c) => c.score >= 0).sort((a, b) => b.score - a.score);
+    /* Ridge test (Adam, 2026-12-01): a drawn segment
+       must sit ON a crease — its own crease response
+       must beat the skin a few pixels to either side.
+       Fragments riding broad shading fail and are not
+       drawn. */
+    const segmentOnCrease = (sg: Array<[number, number]>): boolean => {
+      if (sg.length < 4) return false;
+      let on = 0, off = 0, n = 0;
+      for (let i = 0; i < sg.length; i++) {
+        const [x, y] = sg[i];
+        const prev = sg[Math.max(0, i - 1)], next = sg[Math.min(sg.length - 1, i + 1)];
+        let dx = (next[0] - prev[0]) * 320, dy = (next[1] - prev[1]) * 400;
+        const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+        on += darknessAt(x * 320, y * 400);
+        off += Math.max(
+          darknessAt(x * 320 - dy * 8, y * 400 + dx * 8),
+          darknessAt(x * 320 + dy * 8, y * 400 - dx * 8),
+        );
+        n++;
+      }
+      return n > 0 && on / n >= 0.12 && on / n >= off / n + 0.01;
+    };
     if (candidates.length) {
       /* Union, not winner-take-all (Adam, 2026-11-30: lines
          still not traced in full): each method follows a
@@ -1471,14 +1553,14 @@ export async function analyzePalm(
           if (sg.length && fresh / sg.length >= 0.7) merged.push(sg);
         }
       }
-      traceNorm[id] = merged;
+      traceNorm[id] = merged.filter(segmentOnCrease);
       continue;
     }
     /* No classical-template fallback (Adam, 2026-11-30): a line
        the tracer could not follow onto a real crease is not
        drawn at all, rather than drawn where the textbook says
        it should be. */
-    traceNorm[id] = segs.length ? segs : walked;
+    traceNorm[id] = (segs.length ? segs : walked).filter(segmentOnCrease);
   }
   /* The reader's skin colour, sampled from the palm itself, so
      the illustration is painted in their tones. Same chart->crop
