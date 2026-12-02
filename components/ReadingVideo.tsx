@@ -48,15 +48,14 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
   return lines;
 }
 
-/** The reader's real hand silhouette from the scan mask,
- *  extracted as a smooth sub-pixel contour: holes in the
- *  skin mask are filled, the mask is blurred, and marching
- *  squares traces the half-way edge with linear
- *  interpolation, so the outline follows the hand — fingers,
- *  thumb and all — without the stair-steps of the raw mask
- *  grid (Adam, 2026-12-01: the outline looked bad). Returned
- *  in photo-normalised coordinates, the same mapping the
- *  photo view uses. */
+/** The reader's real hand silhouette from the scan mask:
+ *  small threshold holes are filled, then the outer
+ *  boundary is walked edge by edge with the hand always on
+ *  the right and smoothed, so the outline follows the
+ *  hand — fingers, thumb and all (Adam, 2026-12-01: the
+ *  outline was a squiggle in the palm, not the hand).
+ *  Returned in photo-normalised coordinates, the same
+ *  mapping the photo view uses. */
 function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
   const mask = geometry.handMask;
   if (!mask || !mask.runs.length) return [];
@@ -67,134 +66,99 @@ function maskContour(geometry: PhotoOverlayGeometry): Array<[number, number]> {
     if (y < 0 || y >= h) continue;
     for (let x = Math.max(0, mask.runs[i + 1]); x <= Math.min(w - 1, mask.runs[i + 2]); x++) grid[y * w + x] = 1;
   }
-  // Fill holes: background reachable from the border stays
-  // background; enclosed zeros are skin the threshold missed.
-  const seen = new Uint8Array(w * h);
-  const stack: number[] = [];
-  for (let x = 0; x < w; x++) { stack.push(x, (h - 1) * w + x); }
-  for (let y = 0; y < h; y++) { stack.push(y * w, y * w + w - 1); }
-  while (stack.length) {
-    const p = stack.pop()!;
-    if (seen[p] || grid[p]) continue;
-    seen[p] = 1;
-    const x = p % w, y = Math.floor(p / w);
-    if (x > 0) stack.push(p - 1);
-    if (x < w - 1) stack.push(p + 1);
-    if (y > 0) stack.push(p - w);
-    if (y < h - 1) stack.push(p + w);
-  }
-  for (let i = 0; i < grid.length; i++) if (!grid[i] && !seen[i]) grid[i] = 1;
-  // Blur the mask twice ([1,2,1]/4 separable) so the traced
-  // edge is a smooth curve, not the threshold's ragged steps.
-  let field = Float32Array.from(grid);
-  for (let pass = 0; pass < 2; pass++) {
-    const tmp = new Float32Array(w * h);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const a = field[y * w + Math.max(0, x - 1)], b = field[y * w + x], c = field[y * w + Math.min(w - 1, x + 1)];
-        tmp[y * w + x] = (a + 2 * b + c) / 4;
+  // Fill only small holes (skin the threshold missed).
+  // Large enclosed pockets — the gaps between fingers that
+  // touch the frame edge — stay open, so the outline keeps
+  // the finger separations (Adam, 2026-12-01: the outline
+  // was a squiggle in the palm, not the hand).
+  {
+    const seen = new Uint8Array(w * h);
+    const maxHole = Math.max(30, Math.floor(w * h * 0.008));
+    for (let s = 0; s < w * h; s++) {
+      if (grid[s] || seen[s]) continue;
+      const comp: number[] = [];
+      let touchesBorder = false;
+      const stack = [s];
+      seen[s] = 1;
+      while (stack.length) {
+        const q = stack.pop()!;
+        comp.push(q);
+        const x = q % w, y = Math.floor(q / w);
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touchesBorder = true;
+        if (x > 0 && !grid[q - 1] && !seen[q - 1]) { seen[q - 1] = 1; stack.push(q - 1); }
+        if (x < w - 1 && !grid[q + 1] && !seen[q + 1]) { seen[q + 1] = 1; stack.push(q + 1); }
+        if (y > 0 && !grid[q - w] && !seen[q - w]) { seen[q - w] = 1; stack.push(q - w); }
+        if (y < h - 1 && !grid[q + w] && !seen[q + w]) { seen[q + w] = 1; stack.push(q + w); }
+      }
+      if (!touchesBorder && comp.length <= maxHole) {
+        for (const q of comp) grid[q] = 1;
       }
     }
-    const out = new Float32Array(w * h);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const a = tmp[Math.max(0, y - 1) * w + x], b = tmp[y * w + x], c = tmp[Math.min(h - 1, y + 1) * w + x];
-        out[y * w + x] = (a + 2 * b + c) / 4;
-      }
-    }
-    field = out;
   }
-  // Marching squares at 0.5 with interpolated crossings.
-  const T = 0.5;
-  const val = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : field[y * w + x]);
+  // Trace the outer boundary by walking the grid edges
+  // with the hand always on the right (crack following).
+  // This always yields the hand's true outer contour in
+  // order — no segment chaining to go wrong.
+  const fg = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && grid[y * w + x] === 1;
+  let sx = -1, sy = -1;
+  outer: for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (fg(x, y)) { sx = x; sy = y; break outer; }
+    }
+  }
+  if (sx < 0) return [];
   type Pt = [number, number];
-  const segments: Array<[Pt, Pt]> = [];
-  const lerpPt = (x0: number, y0: number, v0: number, x1: number, y1: number, v1: number): Pt => {
-    const t = (T - v0) / (v1 - v0 || 1);
-    return [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+  // Directions: 0=E, 1=S, 2=W, 3=N. Right/left cells of an
+  // edge leaving vertex (vx,vy) in each direction.
+  const DIRS: Array<[number, number]> = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const rightCell = (vx: number, vy: number, d: number): [number, number] =>
+    d === 0 ? [vx, vy] : d === 1 ? [vx - 1, vy] : d === 2 ? [vx - 1, vy - 1] : [vx, vy - 1];
+  const leftCell = (vx: number, vy: number, d: number): [number, number] =>
+    d === 0 ? [vx, vy - 1] : d === 1 ? [vx, vy] : d === 2 ? [vx - 1, vy] : [vx - 1, vy - 1];
+  const isEdge = (vx: number, vy: number, d: number) => {
+    const [rx, ry] = rightCell(vx, vy, d);
+    const [lx, ly] = leftCell(vx, vy, d);
+    return fg(rx, ry) && !fg(lx, ly);
   };
-  for (let y = -1; y < h; y++) {
-    for (let x = -1; x < w; x++) {
-      const tl = val(x, y), tr = val(x + 1, y), br = val(x + 1, y + 1), bl = val(x, y + 1);
-      let idx = 0;
-      if (tl > T) idx |= 8;
-      if (tr > T) idx |= 4;
-      if (br > T) idx |= 2;
-      if (bl > T) idx |= 1;
-      if (idx === 0 || idx === 15) continue;
-      const top = () => lerpPt(x, y, tl, x + 1, y, tr);
-      const right = () => lerpPt(x + 1, y, tr, x + 1, y + 1, br);
-      const bottom = () => lerpPt(x, y + 1, bl, x + 1, y + 1, br);
-      const left = () => lerpPt(x, y, tl, x, y + 1, bl);
-      const table: Record<number, Array<() => [Pt, Pt]>> = {
-        1: [() => [left(), bottom()]],
-        2: [() => [bottom(), right()]],
-        3: [() => [left(), right()]],
-        4: [() => [top(), right()]],
-        6: [() => [top(), bottom()]],
-        7: [() => [left(), top()]],
-        8: [() => [left(), top()]],
-        9: [() => [top(), bottom()]],
-        11: [() => [top(), right()]],
-        12: [() => [left(), right()]],
-        13: [() => [bottom(), right()]],
-        14: [() => [left(), bottom()]],
-      };
-      if (idx === 5 || idx === 10) {
-        const centerHigh = (tl + tr + br + bl) / 4 > T;
-        if ((idx === 5) === centerHigh) segments.push([left(), top()], [bottom(), right()]);
-        else segments.push([left(), bottom()], [top(), right()]);
-      } else {
-        for (const make of table[idx] || []) segments.push(make());
-      }
+  const boundary: Pt[] = [[sx, sy]];
+  let vx = sx, vy = sy, dir = 0;
+  const maxSteps = 4 * w * h + 16;
+  for (let step = 0; step < maxSteps; step++) {
+    // Prefer turning right, then straight, then left,
+    // then back — keeps the hand on the right throughout.
+    let nd = -1;
+    for (const cand of [(dir + 1) % 4, dir, (dir + 3) % 4, (dir + 2) % 4]) {
+      if (isEdge(vx, vy, cand)) { nd = cand; break; }
     }
+    if (nd < 0) break;
+    // Back at the start vertex about to retake the first
+    // edge: the loop is closed.
+    if (step > 0 && vx === sx && vy === sy && nd === 0) break;
+    vx += DIRS[nd][0];
+    vy += DIRS[nd][1];
+    dir = nd;
+    boundary.push([vx, vy]);
   }
-  if (!segments.length) return [];
-  // Chain segments into loops by shared endpoints.
-  const key = (p: Pt) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`;
-  const byStart = new Map<string, Array<[Pt, Pt]>>();
-  for (const seg of segments) {
-    for (const [a, b] of [seg, [seg[1], seg[0]] as [Pt, Pt]]) {
-      const list = byStart.get(key(a)) || [];
-      list.push([a, b]);
-      byStart.set(key(a), list);
+  if (boundary.length < 12) return [];
+  // Smooth the stair-steps with two Chaikin passes, then
+  // decimate so the stroke stays light.
+  let smooth: Pt[] = boundary.map(([x, y]) => [x - 0.5, y - 0.5] as Pt);
+  for (let pass = 0; pass < 2; pass++) {
+    const next: Pt[] = [];
+    for (let i = 0; i < smooth.length; i++) {
+      const [x1, y1] = smooth[i];
+      const [x2, y2] = smooth[(i + 1) % smooth.length];
+      next.push([x1 * 0.75 + x2 * 0.25, y1 * 0.75 + y2 * 0.25]);
+      next.push([x1 * 0.25 + x2 * 0.75, y1 * 0.25 + y2 * 0.75]);
     }
+    smooth = next;
   }
-  const used = new Set<string>();
-  const segKey = (s: [Pt, Pt]) => `${key(s[0])}|${key(s[1])}`;
-  let best: Pt[] = [];
-  for (const seg of segments) {
-    if (used.has(segKey(seg))) continue;
-    const loop: Pt[] = [seg[0], seg[1]];
-    used.add(segKey(seg));
-    used.add(segKey([seg[1], seg[0]]));
-    let cur = seg[1];
-    for (let guard = 0; guard < segments.length + 2; guard++) {
-      const nexts = (byStart.get(key(cur)) || []).filter((s) => !used.has(segKey(s)));
-      if (!nexts.length) break;
-      const nxt = nexts[0];
-      used.add(segKey(nxt));
-      used.add(segKey([nxt[1], nxt[0]]));
-      cur = nxt[1];
-      if (key(cur) === key(loop[0])) break;
-      loop.push(cur);
-    }
-    if (loop.length > best.length) best = loop;
-  }
-  if (best.length < 12) return [];
-  // Decimate jitter: keep a point when it has moved at least
-  // ~1.1 grid units or the direction turns.
-  const kept: Pt[] = [best[0]];
-  let lastDir = 0;
-  for (let i = 1; i < best.length; i++) {
+  const kept: Pt[] = [smooth[0]];
+  for (let i = 1; i < smooth.length; i++) {
     const [lx, ly] = kept[kept.length - 1];
-    const [px, py] = best[i];
-    const d = Math.hypot(px - lx, py - ly);
-    const dir = Math.atan2(py - ly, px - lx);
-    let turn = Math.abs(dir - lastDir);
-    if (turn > Math.PI) turn = Math.PI * 2 - turn;
-    if (d >= 2.2 || (d >= 0.9 && turn > 0.35)) { kept.push(best[i]); lastDir = dir; }
+    if (Math.hypot(smooth[i][0] - lx, smooth[i][1] - ly) >= 1.1) kept.push(smooth[i]);
   }
+  if (kept.length < 12) return [];
   const rot = geometry.rotAngle || 0;
   const toPhoto = (mx: number, my: number): [number, number] => {
     let px = ((mx + 0.5) / w) * Math.max(1, geometry.imageWidth - 1);

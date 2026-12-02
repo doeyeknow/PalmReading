@@ -48,6 +48,20 @@ function firstSeenSentence(text: string): string {
   return "";
 }
 
+/** Preview highlights only (Adam, 2026-12-01): the free
+ *  video reads what the palm says about the person — never
+ *  where the reading came from (scans, photos, close-ups,
+ *  tracing, measuring). */
+const PROVENANCE = /\bscan(ned|ning)?\b|photo|close-?up|trac(e|ed|ing)|measur(e|ed|ing|ement)|detect(ed|ion)?|in the image|fingertip|ridge/i;
+
+function firstHighlightSentence(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  for (const sentence of sentences) {
+    if (!UNSEEN.test(sentence) && !PROVENANCE.test(sentence)) return sentence;
+  }
+  return "";
+}
+
 function lineFound(input: VideoInput, id: string): boolean {
   const a = input.analysis;
   if (a?.lines?.[id]) {
@@ -115,6 +129,7 @@ function themeLineId(input: VideoInput): string | null {
 export function buildVideoScript(input: VideoInput): VideoScene[] {
   const scenes: VideoScene[] = [];
   const a = input.analysis ?? null;
+  const locked = input.tier === "locked";
 
   // The cover frame social sites show as the video's image
   // (Adam, 2026-12-01): "I have an Earth hand. See what's
@@ -132,7 +147,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
 
   scenes.push({
     id: "outline", kind: "outline", title: "Your hand",
-    narration: clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, exactly as the scan found it.`),
+    narration: clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, and it has a story to tell.`),
     highlight: "whole",
   });
 
@@ -141,12 +156,15 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
 
   scenes.push({
     id: "type", kind: "type", title: `${input.element} hand`,
-    narration: clean(`${input.handType}. ${firstSeenSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
+    narration: locked
+      ? clean(`You have ${article} ${input.element} hand. ${firstHighlightSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`)
+      : clean(`${input.handType}. ${firstSeenSentence(input.summary)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
   });
 
-  // Fingers and tip shapes.
-  if (a && a.fingerProfiles.length) {
+  // Fingers and tip shapes — full readings only; the
+  // preview stays on highlights (Adam, 2026-12-01).
+  if (!locked && a && a.fingerProfiles.length) {
     const parts = a.fingerProfiles.map((f) => `the ${f.name} finger, ${f.tip} at the tip`);
     let narration = `Your fingers speak first: ${parts.join("; ")}.`;
     const ridges = (a.ridgePatterns || []).filter((r) => r.resolvable && r.pattern);
@@ -154,7 +172,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
       narration += ` Your fingertips carry ${ridges.map((r) => `a ${r.pattern} on the ${r.finger}`).join(", ")}.`;
     }
     scenes.push({ id: "fingers", kind: "fingers", title: "Fingers & tips", narration: clean(narration), highlight: "fingertips" });
-  } else {
+  } else if (!locked) {
     const fingerFindings = input.findings.filter((f) => /finger|thumb|tip/i.test(f.title) && firstSeenSentence(f.detail));
     if (fingerFindings.length) {
       scenes.push({
@@ -165,16 +183,25 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     }
   }
 
-  // Lines, most confident first, at most four.
+  // Lines, most confident first — four in a full reading,
+  // three highlights in the preview.
+  const lineCap = locked ? 3 : 4;
+  const lineNarration = (label: string, id: string, detail: string): string => {
+    if (!locked) return clean(`${label}. ${firstSeenSentence(detail)}`);
+    const highlight = firstHighlightSentence(detail);
+    return clean(highlight
+      ? `${label}. ${highlight}`
+      : `${label}. It is one of the clearest threads in your hand, and it speaks to ${LINE_THEME[id] || "your story"}.`);
+  };
   if (a && a.lines) {
     const present = LINE_ORDER
       .filter((id) => a.lines[id] && lineFound(input, id))
       .map((id) => ({ id, ...a.lines[id] }));
-    const ranked = [...present].sort((x, y) => (y.confidence || 0) - (x.confidence || 0)).slice(0, 4);
+    const ranked = [...present].sort((x, y) => (y.confidence || 0) - (x.confidence || 0)).slice(0, lineCap);
     for (const line of ranked) {
       scenes.push({
         id: `line-${line.id}`, kind: "line", title: LINE_LABEL[line.id] || line.id,
-        narration: clean(`${LINE_LABEL[line.id] || line.id}. ${firstSeenSentence(line.detail)}`),
+        narration: lineNarration(LINE_LABEL[line.id] || line.id, line.id, line.detail),
         highlight: line.id,
       });
     }
@@ -182,21 +209,23 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     const lineFindings = sortByConfidence(input.findings)
       .map((f) => ({ f, id: lineIdForTitle(f.title) }))
       .filter((x) => x.id && lineFound(input, x.id as string) && firstSeenSentence(x.f.detail))
-      .slice(0, 4);
+      .slice(0, lineCap);
     for (const { f, id } of lineFindings) {
       scenes.push({
         id: `line-${id}`, kind: "line", title: f.title,
-        narration: clean(`${f.title}. ${firstSeenSentence(f.detail)}`),
+        narration: lineNarration(f.title, id as string, f.detail),
         highlight: id as string,
       });
     }
     if (!lineFindings.length) {
       // No line-named findings at this tier: narrate the top
       // findings over the whole hand instead.
-      for (const f of sortByConfidence(input.findings).filter((x) => firstSeenSentence(x.detail)).slice(0, 3)) {
+      for (const f of sortByConfidence(input.findings)
+        .filter((x) => (locked ? firstHighlightSentence(x.detail) : firstSeenSentence(x.detail)))
+        .slice(0, 3)) {
         scenes.push({
           id: `finding-${f.title}`, kind: "line", title: f.title,
-          narration: clean(`${f.title}. ${firstSeenSentence(f.detail)}`),
+          narration: clean(`${f.title}. ${locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)}`),
           highlight: "lines",
         });
       }
@@ -214,11 +243,13 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
       highlight: "marks",
     });
   } else {
-    const signFindings = input.findings.filter((f) => /mark|sign|cross|star|chinha|union/i.test(f.title) && firstSeenSentence(f.detail));
+    const signFindings = input.findings.filter((f) => /mark|sign|cross|star|chinha|union/i.test(f.title)
+      && (locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)));
     if (signFindings.length) {
       scenes.push({
         id: "signs", kind: "signs", title: "Signs & marks",
-        narration: clean(signFindings.slice(0, 2).map((f) => `${f.title}. ${firstSeenSentence(f.detail)}`).join(" ")),
+        narration: clean(signFindings.slice(0, locked ? 1 : 2)
+          .map((f) => `${f.title}. ${locked ? firstHighlightSentence(f.detail) : firstSeenSentence(f.detail)}`).join(" ")),
         highlight: "marks",
       });
     }
@@ -231,7 +262,6 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     // without giving the reading away).
     const titles = [...input.findings.map((f) => f.title), ...(input.lockedTitles || [])];
     const parts: string[] = [`Your ${input.element} hand`];
-    if (titles.some((t) => /finger|thumb|tip/i.test(t))) parts.push("Your fingers and tips");
     const seenLines = new Set<string>();
     for (const f of sortByConfidence(input.findings)) {
       const id = lineIdForTitle(f.title);
@@ -250,7 +280,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
       : spoken[0];
     scenes.push({
       id: "outro", kind: "outro", title: "What's inside",
-      narration: clean(`That is the quick look. Your full reading goes over ${list}. Unlock it to hear what each part says.`),
+      narration: clean(`That is the quick look, just the highlights. Your full reading goes over ${list}. Unlock it to hear the whole story your hand tells.`),
       highlight: "whole",
       parts: shown,
     });
