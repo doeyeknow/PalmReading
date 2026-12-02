@@ -358,10 +358,21 @@ function drawHand(ctx: CanvasRenderingContext2D, x: number, y: number, scale: nu
 }
 
 function drawBackground(ctx: CanvasRenderingContext2D, element: string) {
+  // The whole frame wears the hand's type (Adam,
+  // 2026-12-01: themed to their type of hand, not just
+  // Earth) — the backdrop gradient itself changes with
+  // the element, matching the reading page's themes.
+  const stops = /fire/i.test(element)
+    ? ["#2b120e", "#1d0b08", "#120604"]
+    : /water/i.test(element)
+      ? ["#0b2436", "#081a29", "#04101c"]
+      : /earth/i.test(element)
+        ? ["#26200f", "#1a150a", "#0e0a05"]
+        : ["#1d2733", "#141c26", "#0a0f16"];
   const grad = ctx.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, "#241430");
-  grad.addColorStop(0.55, "#170d22");
-  grad.addColorStop(1, "#0d0716");
+  grad.addColorStop(0, stops[0]);
+  grad.addColorStop(0.55, stops[1]);
+  grad.addColorStop(1, stops[2]);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = "rgba(255,240,200,.5)";
@@ -521,7 +532,7 @@ function drawElementTheme(ctx: CanvasRenderingContext2D, element: string, t: num
   if (/fire/i.test(element)) {
     const tint = ctx.createLinearGradient(0, H * 0.45, 0, H);
     tint.addColorStop(0, "rgba(255,90,40,0)");
-    tint.addColorStop(1, "rgba(255,90,40,.16)");
+    tint.addColorStop(1, "rgba(255,90,40,.30)");
     ctx.fillStyle = tint;
     ctx.fillRect(0, 0, W, H);
     for (let layer = 0; layer < 2; layer++) {
@@ -573,7 +584,7 @@ function drawElementTheme(ctx: CanvasRenderingContext2D, element: string, t: num
   } else if (/water/i.test(element)) {
     const tint = ctx.createLinearGradient(0, H * 0.45, 0, H);
     tint.addColorStop(0, "rgba(60,170,220,0)");
-    tint.addColorStop(1, "rgba(60,170,220,.16)");
+    tint.addColorStop(1, "rgba(60,170,220,.30)");
     ctx.fillStyle = tint;
     ctx.fillRect(0, 0, W, H);
     for (let layer = 0; layer < 3; layer++) {
@@ -596,7 +607,7 @@ function drawElementTheme(ctx: CanvasRenderingContext2D, element: string, t: num
     }
   } else {
     const tint = ctx.createLinearGradient(0, 0, 0, H * 0.5);
-    tint.addColorStop(0, "rgba(200,225,255,.12)");
+    tint.addColorStop(0, "rgba(200,225,255,.26)");
     tint.addColorStop(1, "rgba(200,225,255,0)");
     ctx.fillStyle = tint;
     ctx.fillRect(0, 0, W, H);
