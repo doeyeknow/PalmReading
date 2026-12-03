@@ -8,7 +8,6 @@ import {
   fetchPriceInfo,
   fetchReading,
   getGiftToken,
-  getHands,
   patchDetails,
   startCheckout,
   submitPromoCode,
@@ -294,10 +293,11 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
             if (r.giftDiscount) clearGiftToken();
           }
         }
-        /* The other palm of this one reading: the server's
-           pair when it names one, else this device's pairing. */
-        const hands = getHands();
-        const otherId = r.pairId || Object.values(hands).find((id) => id !== readingId);
+        /* The other palm of this one reading: only the pair
+           the server validated from this device's explicit
+           pair link. A lone scan never borrows an older
+           opposite hand from the device (Adam, 2026-12-02). */
+        const otherId = r.pairId;
         if (otherId) {
           try { const o = await fetchReading(otherId); if (alive) setOther(o); } catch { /* comparison stays single-hand */ }
         }
@@ -528,7 +528,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
           ) : (
             <p className="soft" style={{ marginTop: 12 }}>
               One reading covers both palms.{" "}
-              <a href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}`}>Scan your other hand</a>{" "}
+              <a href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}&pair=${encodeURIComponent(reading.id)}`}>Scan your other hand</a>{" "}
               to complete it — no second unlock.
             </p>
           )}
@@ -650,7 +650,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
           </div>
           <div className="reading-actions">
             <button type="button" className="btn" onClick={download}>Download this reading</button>
-            <a className="btn" href="/scan">Scan your other hand</a>
+            <a className="btn" href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}&pair=${encodeURIComponent(reading.id)}`}>Scan your other hand</a>
           </div>
           </Reveal>
         </>
@@ -764,7 +764,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
           <Reveal level={3}>
           <div className="reading-actions" id="reading-actions-end">
             <button type="button" className="btn" onClick={download}>Download this reading</button>
-            <a className="btn primary" href="/scan">Scan your other hand — and compare</a>
+            <a className="btn primary" href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}&pair=${encodeURIComponent(reading.id)}`}>Scan your other hand — and compare</a>
             <a className="btn" href="/scan">Start a new sitting</a>
           </div>
           </Reveal>

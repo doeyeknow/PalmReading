@@ -400,7 +400,7 @@ export function refineTrace(rawPts: Pt[], darkAt: (x: number, y: number) => numb
       const score = dk - Math.abs(off - prevOff) * 0.0035;
       if (score > bestScore) { bestScore = score; best = dk; bestOff = off; }
     }
-    if (best >= 0.18) { prevOff = bestOff; return [p[0] + nx * bestOff, p[1] + ny * bestOff] as Pt; }
+    if (best >= 0.14) { prevOff = bestOff; return [p[0] + nx * bestOff, p[1] + ny * bestOff] as Pt; }
     return null;
   });
   /* Bridge short misses (Adam, 2026-11-30): on a dim photo
@@ -412,7 +412,7 @@ export function refineTrace(rawPts: Pt[], darkAt: (x: number, y: number) => numb
     let j = i;
     while (j < found.length && !found[j]) j++;
     const a = found[i - 1], b = found[j];
-    if (a && b && j - i <= 4) {
+    if (a && b && j - i <= 6) {
       for (let k = i; k < j; k++) {
         const t = (k - (i - 1)) / (j - (i - 1));
         found[k] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -494,7 +494,7 @@ export function tracePathDP(
   for (let i = n - 1; i >= 0; i--) { chosenIdx[i] = last; last = back[i][last]; }
   const kept: Array<{ p: Pt; dark: number } | null> = cand.map((row, i) => {
     const c = row[chosenIdx[i]];
-    return c.dark >= 0.18 && c.inside ? { p: [c.x, c.y] as Pt, dark: c.dark } : null;
+    return c.dark >= 0.14 && c.inside ? { p: [c.x, c.y] as Pt, dark: c.dark } : null;
   });
   /* Bridge short dips the same way refineTrace does, so a
      crease that fades for a few samples stays one line. */
@@ -503,7 +503,7 @@ export function tracePathDP(
     let j = i;
     while (j < kept.length && !kept[j]) j++;
     const a = kept[i - 1], b = kept[j];
-    if (a && b && j - i <= 3) {
+    if (a && b && j - i <= 5) {
       for (let k = i; k < j; k++) {
         const t = (k - (i - 1)) / (j - (i - 1));
         kept[k] = { p: [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t], dark: (a.dark + b.dark) / 2 };
@@ -561,7 +561,7 @@ export function traceCrease(pts: Pt[], darkAt: (x: number, y: number) => number,
      next points) above threshold. */
   let seed: Pt | null = null;
   for (let k = 0; k < Math.min(4, pts.length) && !seed; k++) {
-    let bd = 0.3;
+    let bd = 0.24;
     for (let oy = -24; oy <= 24; oy += 4)
       for (let ox = -24; ox <= 24; ox += 4) {
         if (insideAt && !insideAt(pts[k][0] + ox, pts[k][1] + oy)) continue;
@@ -590,7 +590,7 @@ export function traceCrease(pts: Pt[], darkAt: (x: number, y: number) => number,
       const v = darkAt(cxp, cyp) - Math.abs(da) * 0.05;
       if (!best || v > best.v) best = { x: cxp, y: cyp, v, a: da };
     }
-    if (!best || best.v < 0.2) { misses++; if (misses >= 5) break; px += dx * STEP; py += dy * STEP; continue; }
+    if (!best || best.v < 0.16) { misses++; if (misses >= 7) break; px += dx * STEP; py += dy * STEP; continue; }
     misses = 0;
     const ca = Math.cos(best.a), sa = Math.sin(best.a);
     const vx = dx * ca - dy * sa, vy = dx * sa + dy * ca;
@@ -1236,14 +1236,14 @@ export async function analyzePalm(
         if (v > dk) dk = v;
       }
       tot++;
-      const strong = dk > 0.32;
+      const strong = dk > 0.28;
       if (strong) { hit++; if (gap > longestGap) longestGap = gap; gap = 0; }
       else gap++;
       if (strong !== prevStrong) transitions++;
       prevStrong = strong;
     }
     let frac = tot ? hit / tot : 0;
-    let state = frac >= 0.55 ? "clear" : frac >= 0.28 ? "fragmented" : "absent";
+    let state = frac >= 0.55 ? "clear" : frac >= 0.24 ? "fragmented" : "absent";
     /* Rescue (Adam's palm photo, 2026-11-08): if the path
        sampling calls a line absent, let the tracer itself look
        with its wider search before the reading gives up on the
@@ -1252,7 +1252,7 @@ export async function analyzePalm(
        from the chart, leaving the textbook path in its place. */
     if (state === "absent") {
       const coverage = Math.min(1, Math.max(walkLine(id).coverage, refineCoverage(id)));
-      if (coverage >= 0.25) {
+      if (coverage >= 0.2) {
         frac = coverage;
         state = coverage >= 0.55 ? "clear" : "fragmented";
       }
@@ -1509,7 +1509,7 @@ export async function analyzePalm(
     const candScore = (cand: Array<Array<[number, number]>>, cov: number): number => {
       const count = cand.reduce((n, sg) => n + sg.length, 0);
       const mean = meanNorm(cand);
-      return count >= 6 && mean >= 0.13 ? count * Math.max(0, mean - 0.08) * (0.45 + Math.min(1, cov)) : -1;
+      return count >= 6 && mean >= 0.11 ? count * Math.max(0, mean - 0.08) * (0.45 + Math.min(1, cov)) : -1;
     };
     const candidates = [
       { segs: walked, score: candScore(walked, walkLine(id).coverage) },
@@ -1523,20 +1523,27 @@ export async function analyzePalm(
        drawn. */
     const segmentOnCrease = (sg: Array<[number, number]>): boolean => {
       if (sg.length < 4) return false;
-      let on = 0, off = 0, n = 0;
+      let on = 0, hits = 0, n = 0;
       for (let i = 0; i < sg.length; i++) {
         const [x, y] = sg[i];
         const prev = sg[Math.max(0, i - 1)], next = sg[Math.min(sg.length - 1, i + 1)];
         let dx = (next[0] - prev[0]) * 320, dy = (next[1] - prev[1]) * 400;
         const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-        on += darknessAt(x * 320, y * 400);
-        off += Math.max(
+        const here = darknessAt(x * 320, y * 400);
+        const off = Math.max(
           darknessAt(x * 320 - dy * 8, y * 400 + dx * 8),
           darknessAt(x * 320 + dy * 8, y * 400 - dx * 8),
         );
+        on += here;
+        if (here >= 0.1 && here >= off + 0.005) hits++;
         n++;
       }
-      return n > 0 && on / n >= 0.12 && on / n >= off / n + 0.01;
+      /* Majority-of-points, not a whole-segment average:
+         a faint real line with one shaded stretch was
+         averaged out and dropped whole (Adam, 2026-12-02:
+         lines still missing). Broad shading still fails —
+         it cannot beat the skin beside it point by point. */
+      return n > 0 && on / n >= 0.1 && hits / n >= 0.55;
     };
     if (candidates.length) {
       /* Union, not winner-take-all (Adam, 2026-11-30: lines

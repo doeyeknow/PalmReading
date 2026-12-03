@@ -154,13 +154,14 @@ export default function LiveCapture({
        torch, zoom and focus must travel together — setting one
        on its own quietly undoes the others. Everything merges
        into a single advanced set that is re-sent whole. */
-    async function applyCam(patch: Record<string, unknown>) {
+    async function applyCam(patch: Record<string, unknown>): Promise<boolean> {
       const track = streamRef.current?.getVideoTracks()[0];
-      if (!track?.applyConstraints) return;
+      if (!track?.applyConstraints) return false;
       camAdvRef.current = { ...camAdvRef.current, ...patch };
       try {
         await track.applyConstraints({ advanced: [camAdvRef.current] } as unknown as MediaTrackConstraints);
-      } catch { /* camera controls are best-effort on every phone */ }
+        return true;
+      } catch { return false; /* camera controls are best-effort on every phone */ }
     }
 
     function capture() {
@@ -236,10 +237,18 @@ export default function LiveCapture({
       if (!track) return;
       try {
         const caps = (track.getCapabilities?.() ?? {}) as { torch?: boolean };
-        if (!caps.torch) return;
-        await applyCam({ torch: true });
-        torchRef.current.done = true;
-        setFlash("on");
+        if (caps.torch === false) return;
+        /* Only call it lit when the constraint actually
+           landed and the track does not report the torch
+           off — marking done on a swallowed failure left
+           the preview dark until the still flash fired
+           (Adam, 2026-12-02). */
+        const applied = await applyCam({ torch: true });
+        const settings = (track.getSettings?.() ?? {}) as { torch?: boolean };
+        if (applied && settings.torch !== false) {
+          torchRef.current.done = true;
+          setFlash("on");
+        }
       } catch { /* the frame loop retries */ }
     }
 
@@ -271,8 +280,14 @@ export default function LiveCapture({
       blackFrames.current = 0;
       if (!torchRef.current.done) {
         torchRef.current.tries++;
-        if (torchRef.current.tries % 6 === 0) void tryTorch();
-        if (torchRef.current.tries > 30) setFlash((f) => (f === "on" ? f : "na"));
+        if (torchRef.current.tries % 3 === 0) void tryTorch();
+        if (torchRef.current.tries > 60) setFlash((f) => (f === "on" ? f : "na"));
+      } else if (tickN.current % 12 === 0) {
+        /* A later constraint change can drop the torch on
+           some phones; if the track says it is off, light
+           it again instead of trusting the first success. */
+        const settings = (streamRef.current?.getVideoTracks()[0]?.getSettings?.() ?? {}) as { torch?: boolean };
+        if (settings.torch === false) { torchRef.current.done = false; void tryTorch(); }
       }
       const gray = toGray(img.data, sw * sh);
       const diff = prevGray.current ? frameDiff(gray, prevGray.current) : 999;
@@ -470,9 +485,10 @@ export default function LiveCapture({
             width?: { max: number };
             height?: { max: number };
           };
-          /* Run at the track's own maximum resolution. */
-          if (caps.width?.max && caps.height?.max)
-            void applyCam({ width: caps.width.max, height: caps.height.max });
+          /* Resolution already rides the getUserMedia
+             request; width/height do not belong in the
+             advanced set, where a rejected set could take
+             the torch down with it. */
           if (caps.zoom && caps.zoom.max > caps.zoom.min)
             zoomCapsRef.current = { min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0 };
           /* Continuous focus for every shot: forcing the
@@ -482,6 +498,8 @@ export default function LiveCapture({
           if (caps.focusMode?.includes("continuous"))
             void applyCam({ focusMode: "continuous" });
         } catch { /* controls are optional */ }
+        /* Re-assert the torch after the control applies. */
+        void tryTorch();
         if (!cancelled) {
           setStatusBoth("seeking");
           loopRef.current = setInterval(tick, 160);

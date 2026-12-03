@@ -68,6 +68,23 @@ export function setHands(hands: Record<string, string>) {
 export function getHands(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem("palm-hands") || "{}"); } catch { return {}; }
 }
+/* Explicit hand pairing (Adam, 2026-12-02): two palms are
+ * one reading only when the second scan was started to
+ * complete the first — the link is written then, naming
+ * both readings. The old global "latest left + latest
+ * right" pairing borrowed an old opposite hand (and its
+ * unlock) into a fresh single-hand scan. */
+export function pairKey(id: string) { return `palm-pair-${id}`; }
+export function getPairId(id: string): string | null {
+  try { return localStorage.getItem(pairKey(id)); } catch { return null; }
+}
+export function setPairLink(a: string, b: string) {
+  try {
+    localStorage.setItem(pairKey(a), b);
+    localStorage.setItem(pairKey(b), a);
+  } catch { /* ignore */ }
+}
+
 export function setLastReading(id: string) {
   try { localStorage.setItem("palm-last-reading", id); } catch { /* ignore */ }
 }
@@ -75,7 +92,7 @@ export function getLastReading(): string | null {
   try { return localStorage.getItem("palm-last-reading"); } catch { return null; }
 }
 
-export async function saveReading(analysis: PalmAnalysis): Promise<ServerReading> {
+export async function saveReading(analysis: PalmAnalysis, pairId?: string | null): Promise<ServerReading> {
   const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `palm-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
   const res = await jsonFetch<{ ok: boolean; id: string; unlocked: boolean; claimToken?: string }>(
     "/api/readings",
@@ -86,17 +103,19 @@ export async function saveReading(analysis: PalmAnalysis): Promise<ServerReading
   const hands = getHands();
   hands[analysis.handSide] = res.id;
   setHands(hands);
+  if (pairId && pairId !== res.id) setPairLink(res.id, pairId);
   /* Re-read from the server: the server response is the only source of
      truth for unlock state. The local full copy is discarded by callers. */
   return fetchReading(res.id);
 }
 
-/** The other palm of this one reading, from this device's
- *  hand pairing — sent so the server can shape both palms
- *  at the pair's tier (one unlock covers both). */
+/** The other palm of this one reading — only an explicit
+ *  pair link written when the second hand was scanned to
+ *  complete this reading. Never inferred from other scans
+ *  on the device. */
 export function pairFor(id: string): { pairId: string; pairClaim: string | null } | null {
-  const other = Object.values(getHands()).find((x) => x !== id);
-  return other ? { pairId: other, pairClaim: getClaim(other) } : null;
+  const other = getPairId(id);
+  return other && other !== id ? { pairId: other, pairClaim: getClaim(other) } : null;
 }
 
 export async function fetchReading(id: string): Promise<ServerReading> {

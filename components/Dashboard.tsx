@@ -4,6 +4,7 @@ import {
   claimAllGuestReadings,
   fetchMe,
   fetchMyReadings,
+  getPairId,
   login,
   register,
   type MyReadingSummary,
@@ -37,7 +38,13 @@ function buildRows(readings: MyReadingSummary[]): Row[] {
     const row: Row = { primary: r };
     if (side) row[side] = r;
     if (side) {
-      const other = readings.find((x) => !used.has(x.id) && sideOf(x) && sideOf(x) !== side);
+      /* Pair only on the explicit link written when the
+         second hand completed this reading — never the
+         nearest opposite-side scan (Adam, 2026-12-02). */
+      const pairId = getPairId(r.id);
+      const other = pairId
+        ? readings.find((x) => x.id === pairId && !used.has(x.id) && sideOf(x) && sideOf(x) !== side)
+        : undefined;
       if (other) {
         used.add(other.id);
         row[sideOf(other)!] = other;
@@ -52,13 +59,13 @@ function fmtDate(ms: number): string {
   catch { return ""; }
 }
 
-function HandSlot({ side, reading }: { side: "left" | "right"; reading?: MyReadingSummary }) {
+function HandSlot({ side, reading, pairId }: { side: "left" | "right"; reading?: MyReadingSummary; pairId?: string }) {
   if (!reading) {
     return (
       <div className="dash-hand missing">
         <p className="dash-hand-side">{side === "left" ? "Left hand" : "Right hand"}</p>
         <div className="dash-missing">Not scanned yet — one reading covers both palms</div>
-        <a className="btn" href={`/scan?side=${side}`}>Scan {side} hand</a>
+        <a className="btn" href={`/scan?side=${side}${pairId ? `&pair=${encodeURIComponent(pairId)}` : ""}`}>Scan {side} hand</a>
       </div>
     );
   }
@@ -151,8 +158,8 @@ export default function Dashboard() {
               <span className="dash-badge">{row.left?.unlocked || row.right?.unlocked ? "Full" : row.left?.basic || row.right?.basic ? "Basic" : "Preview"}</span>
             </div>
             <div className="dash-hands">
-              <HandSlot side="left" reading={row.left} />
-              <HandSlot side="right" reading={row.right} />
+              <HandSlot side="left" reading={row.left} pairId={row.primary.id} />
+              <HandSlot side="right" reading={row.right} pairId={row.primary.id} />
             </div>
             <div className="cam-actions">
               <a className="btn primary" href={`/reading?id=${encodeURIComponent(row.primary.id)}`}>Open reading</a>

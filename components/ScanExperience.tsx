@@ -71,7 +71,7 @@ const STEPS: Array<{
   },
 ];
 
-export default function ScanExperience({ initialSide }: { initialSide?: HandSide }) {
+export default function ScanExperience({ initialSide, pairId }: { initialSide?: HandSide; pairId?: string | null }) {
   const [phase, setPhase] = useState<Phase>("capture");
   const [side, setSide] = useState<HandSide>(initialSide || "right");
   const [stepIdx, setStepIdx] = useState(0);
@@ -291,7 +291,7 @@ export default function ScanExperience({ initialSide }: { initialSide?: HandSide
         setPhase("preview");
         return;
       }
-      const saved = await saveReading(a);
+      const saved = await saveReading(a, pairId);
       /* Keep this device's copy of the palm photo for the
          report's photo view (on-device only, never uploaded). */
       if (frontPhotoRef.current) await saveReadingPhoto(saved.id, frontPhotoRef.current);

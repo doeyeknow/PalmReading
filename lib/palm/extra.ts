@@ -1278,7 +1278,7 @@ export async function applyPalmCloseup(
         const scoreRaw = (cand: Array<Array<[number, number]>>, cov: number): number => {
           const count = cand.reduce((t, sg) => t + sg.length, 0);
           const mean = meanRaw(cand);
-          return count >= 6 && mean >= 0.19 ? count * Math.max(0, mean - 0.13) * (0.45 + Math.min(1, cov)) : -1;
+          return count >= 6 && mean >= 0.15 ? count * Math.max(0, mean - 0.09) * (0.45 + Math.min(1, cov)) : -1;
         };
         let chosen: Array<Array<[number, number]>> = refinedRaw;
         const candList: Array<{ segs: Array<Array<[number, number]>>; score: number }> = [
@@ -1312,12 +1312,12 @@ export async function applyPalmCloseup(
           let dk = 0;
           for (let off = -12; off <= 12; off += 3) dk = Math.max(dk, closeDarkChart(x - dy * off, y + dx * off));
           tot++;
-          if (dk >= 0.32) hit++;
+          if (dk >= 0.28) hit++;
         }
         const fracC = tot ? hit / tot : 0;
-        let stateC = fracC >= 0.55 ? "clear" : fracC >= 0.28 ? "fragmented" : "absent";
+        let stateC = fracC >= 0.55 ? "clear" : fracC >= 0.24 ? "fragmented" : "absent";
         const coverageC = inCount ? chosenPts / inCount : 0;
-        if (stateC === "absent" && coverageC >= 0.3) stateC = coverageC >= 0.55 ? "clear" : "fragmented";
+        if (stateC === "absent" && coverageC >= 0.2) stateC = coverageC >= 0.55 ? "clear" : "fragmented";
         const wideState = base.lines[id]?.state;
         const widePts = (base.traceNorm[id] || []).reduce((t, sg) => t + sg.length, 0);
         const fullAuthority = cover >= 0.7;
