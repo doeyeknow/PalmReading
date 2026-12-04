@@ -48,20 +48,6 @@ function firstSeenSentence(text: string): string {
   return "";
 }
 
-/** Preview highlights only (Adam, 2026-12-01): the free
- *  video reads what the palm says about the person — never
- *  where the reading came from (scans, photos, close-ups,
- *  tracing, measuring). */
-const PROVENANCE = /\bscan(ned|ning)?\b|photo|close-?up|trac(e|ed|ing)|measur(e|ed|ing|ement)|detect(ed|ion)?|in the image|fingertip|ridge/i;
-
-function firstHighlightSentence(text: string): string {
-  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-  for (const sentence of sentences) {
-    if (!UNSEEN.test(sentence) && !PROVENANCE.test(sentence)) return sentence;
-  }
-  return "";
-}
-
 /** Up to `n` sentences about what was seen, for the full
  *  reading's longer scenes. */
 function seenSentences(text: string, n: number): string {
@@ -73,14 +59,6 @@ function seenSentences(text: string, n: number): string {
     if (picked.length >= n) break;
   }
   return picked.join(" ");
-}
-
-/** Trim to at most `n` words at a word boundary (the
- *  15-second preview budget, Adam, 2026-12-01). */
-function capWords(text: string, n: number): string {
-  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
-  if (words.length <= n) return words.join(" ");
-  return words.slice(0, n).join(" ").replace(/[,;:—-]+$/, "");
 }
 
 function lineFound(input: VideoInput, id: string): boolean {
@@ -110,6 +88,64 @@ function lineIdForTitle(title: string): string | null {
   if (t.includes("relationship") || t.includes("union")) return "marriage";
   if (t.includes("bracelet")) return "rascettes";
   return null;
+}
+
+function hasTrace(input: VideoInput, id: string): boolean {
+  const segs = input.traceNorm?.[id];
+  return !!segs?.some((s) => s.length >= 2);
+}
+
+/** Lines the locked preview may show: only lines with a
+ *  found state and, when traces are present, a real trace.
+ *  The preview names these lines as detected; it never
+ *  narrates what they mean (Adam, 2026-12-04). */
+function detectedLineIds(input: VideoInput): string[] {
+  const a = input.analysis;
+  if (a?.lines) {
+    return LINE_ORDER
+      .filter((id) => a.lines[id] && lineFound(input, id))
+      .sort((x, y) => (a.lines[y].confidence || 0) - (a.lines[x].confidence || 0));
+  }
+  if (input.traceNorm) {
+    return LINE_ORDER.filter((id) => {
+      if (!hasTrace(input, id)) return false;
+      const finding = input.findings.find((f) => lineIdForTitle(f.title) === id);
+      return !finding || !!firstSeenSentence(finding.detail);
+    });
+  }
+  return [];
+}
+
+const COUNT_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+
+function countWord(n: number): string {
+  return COUNT_WORDS[n] || String(n);
+}
+
+/** Locked-preview teasers (Adam, 2026-12-04): prediction-
+ *  style questions tied only to a detected line, naming a
+ *  traditional past/future life-event area without giving
+ *  the line's meaning or a detailed prediction. The Life
+ *  line teaser stays on vitality/energy only. */
+const LOCKED_LINE_TEASER: Record<string, string> = {
+  heart: "a past bond still echoes",
+  head: "a future choice is forming",
+  life: "energy shifts are waiting",
+  fate: "work turns are waiting",
+  sun: "recognition may be near",
+  mercury: "words may open doors",
+  mars: "courage may be tested",
+  girdle: "sensitivity is stirring",
+  marriage: "a bond may deepen",
+  rascettes: "grounding is waiting",
+};
+
+function lockedLineNarration(id: string, index: number, total: number): string {
+  const teaser = LOCKED_LINE_TEASER[id] || "its story is waiting";
+  const prefix = total > 1 && index === 0 ? "First, "
+    : total > 1 && index === total - 1 ? "And " : "";
+  const text = `${prefix}${teaser}?`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function clean(text: string): string {
@@ -151,6 +187,8 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   const scenes: VideoScene[] = [];
   const a = input.analysis ?? null;
   const locked = input.tier === "locked";
+  const detectedIds = locked ? detectedLineIds(input) : [];
+  const detectedLabels = detectedIds.map((id) => LINE_LABEL[id] || id);
 
   // The cover frame social sites show as the video's image
   // (Adam, 2026-12-01): "I have an Earth hand. See what's
@@ -171,7 +209,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   scenes.push({
     id: "outline", kind: "outline", title: "Your hand",
     narration: locked
-      ? "Come close. See your hand."
+      ? (detectedIds.length ? "Come close. Watch your hand." : "Come close. See your hand.")
       : clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, and it has a story to tell.`),
     highlight: "whole",
   });
@@ -182,7 +220,9 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   scenes.push({
     id: "type", kind: "type", title: `${input.element} hand`,
     narration: locked
-      ? clean(`You have ${article} ${input.element} hand. ${capWords(firstHighlightSentence(input.summary), 4)}`)
+      ? (detectedIds.length
+        ? `${countWord(detectedIds.length)} ${detectedIds.length === 1 ? "line is" : "lines are"} waiting.`
+        : `Your ${input.element} hand is ready.`)
       : clean(`${input.handType}. ${seenSentences(input.summary, 2)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
   });
@@ -209,17 +249,24 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   }
 
   // Lines, most confident first — five in a full reading
-  // (1-2 minutes, Adam, 2026-12-01), two highlights in
-  // the 15-second preview.
-  const lineCap = locked ? 2 : input.tier === "unlocked" ? 5 : 4;
-  const lineNarration = (label: string, id: string, detail: string): string => {
-    if (!locked) return clean(`${label}. ${seenSentences(detail, input.tier === "unlocked" ? 3 : 2)}`);
-    const highlight = firstHighlightSentence(detail);
-    return clean(highlight
-      ? `${label}. ${capWords(highlight, 5)}`
-      : `${label}. It speaks to ${LINE_THEME[id] || "your story"}.`);
-  };
-  if (a && a.lines) {
+  // (1-2 minutes, Adam, 2026-12-01). The locked preview
+  // builds up through detected lines one by one and
+  // withholds every meaning until unlock (Adam,
+  // 2026-12-04).
+  const lineCap = locked ? 4 : input.tier === "unlocked" ? 5 : 4;
+  const lineNarration = (label: string, detail: string): string =>
+    clean(`${label}. ${seenSentences(detail, input.tier === "unlocked" ? 3 : 2)}`);
+  if (locked) {
+    const shownIds = detectedIds.slice(0, lineCap);
+    shownIds.forEach((id, index) => {
+      const label = LINE_LABEL[id] || id;
+      scenes.push({
+        id: `line-${id}`, kind: "line", title: label,
+        narration: lockedLineNarration(id, index, shownIds.length),
+        highlight: id,
+      });
+    });
+  } else if (a && a.lines) {
     const present = LINE_ORDER
       .filter((id) => a.lines[id] && lineFound(input, id))
       .map((id) => ({ id, ...a.lines[id] }));
@@ -227,7 +274,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     for (const line of ranked) {
       scenes.push({
         id: `line-${line.id}`, kind: "line", title: LINE_LABEL[line.id] || line.id,
-        narration: lineNarration(LINE_LABEL[line.id] || line.id, line.id, line.detail),
+        narration: lineNarration(LINE_LABEL[line.id] || line.id, line.detail),
         highlight: line.id,
       });
     }
@@ -239,7 +286,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     for (const { f, id } of lineFindings) {
       scenes.push({
         id: `line-${id}`, kind: "line", title: f.title,
-        narration: lineNarration(f.title, id as string, f.detail),
+        narration: lineNarration(f.title, f.detail),
         highlight: id as string,
       });
     }
@@ -247,19 +294,20 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
       // No line-named findings at this tier: narrate the top
       // findings over the whole hand instead.
       for (const f of sortByConfidence(input.findings)
-        .filter((x) => (locked ? firstHighlightSentence(x.detail) : firstSeenSentence(x.detail)))
+        .filter((x) => firstSeenSentence(x.detail))
         .slice(0, 3)) {
         scenes.push({
           id: `finding-${f.title}`, kind: "line", title: f.title,
-          narration: clean(`${f.title}. ${locked ? capWords(firstHighlightSentence(f.detail), 5) : seenSentences(f.detail, 2)}`),
+          narration: clean(`${f.title}. ${seenSentences(f.detail, 2)}`),
           highlight: "lines",
         });
       }
     }
   }
 
-  // Signs.
-  if (a && ((a.markings && a.markings.length) || (a.chinha && a.chinha.length))) {
+  // Signs. The locked preview stays on the detected-line
+  // build-up; signs and their meanings wait for unlock.
+  if (!locked && a && ((a.markings && a.markings.length) || (a.chinha && a.chinha.length))) {
     const bits: string[] = [];
     if (a.markings.length) bits.push(`the marks: ${a.markings.slice(0, 4).join(", ")}`);
     if (a.chinha.length) bits.push(`the shaped signs: ${a.chinha.slice(0, 4).join(", ")}`);
@@ -283,29 +331,17 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   }
 
   if (input.tier === "locked") {
-    // Name the parts of THIS hand the full reading covers —
-    // titles only, nothing of what they say (Adam,
-    // 2026-12-01: go over the parts it has info about
-    // without giving the reading away).
-    const titles = [...input.findings.map((f) => f.title), ...(input.lockedTitles || [])];
-    const parts: string[] = [`Your ${input.element} hand`];
-    const seenLines = new Set<string>();
-    for (const f of sortByConfidence(input.findings)) {
-      const id = lineIdForTitle(f.title);
-      if (id && lineFound(input, id) && firstSeenSentence(f.detail) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || f.title); }
-    }
-    for (const t of input.lockedTitles || []) {
-      const id = lineIdForTitle(t);
-      if (id && lineFound(input, id) && !seenLines.has(id)) { seenLines.add(id); parts.push(LINE_LABEL[id] || t); }
-    }
-    if (titles.some((t) => /mount/i.test(t))) parts.push("The mounts");
-    if (titles.some((t) => /mark|sign|cross|star|chinha|union/i.test(t))) parts.push("The signs in your palm");
-    const shown = parts.slice(0, 6);
+    // Cliffhanger: name only the detected lines that lit
+    // up. Their meanings stay locked (Adam, 2026-12-04).
+    const parts = [`Your ${input.element} hand`, ...detectedLabels].slice(0, 6);
     scenes.push({
-      id: "outro", kind: "outro", title: "What's inside",
-      narration: "Unlock it to hear your whole story.",
+      id: "outro", kind: "outro",
+      title: detectedIds.length ? "Their story is waiting" : "What's inside",
+      narration: detectedIds.length
+        ? "Unlock what they mean."
+        : "Unlock your full reading.",
       highlight: "whole",
-      parts: shown,
+      parts,
     });
   } else {
     scenes.push({

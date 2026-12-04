@@ -704,7 +704,23 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   );
   // Lines appear only while that line is being talked
   // about, and on the social cover frame (Adam, 2026-12-01).
+  // The locked preview builds up instead: detected lines
+  // light one by one and stay lit, ending with the full
+  // detected set on the unlock cliffhanger — meanings
+  // still locked (Adam, 2026-12-04).
+  const lockedLineOrder = scenes
+    .filter((s) => s.kind === "line" && foundTraces[s.highlight])
+    .map((s) => s.highlight);
   const tracesForScene = (scene: VideoScene) => {
+    if (tier === "locked") {
+      if (scene.kind === "line" && foundTraces[scene.highlight]) {
+        const upto = lockedLineOrder.indexOf(scene.highlight);
+        const ids = upto >= 0 ? lockedLineOrder.slice(0, upto + 1) : [scene.highlight];
+        return Object.fromEntries(ids.map((id) => [id, foundTraces[id]]));
+      }
+      if (scene.kind === "outro") return foundTraces;
+      return {};
+    }
     if (scene.kind === "cover") return foundTraces;
     if (scene.kind === "line" && foundTraces[scene.highlight]) {
       return { [scene.highlight]: foundTraces[scene.highlight] };
