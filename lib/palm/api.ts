@@ -247,6 +247,23 @@ export async function submitPromoCode(readingId: string, code: string): Promise<
   }
 }
 
+/** Mint this reading's full-video share link (Adam,
+ *  2026-12-03): the server confirms ownership and the
+ *  full unlock, then returns the tokened /v URL that
+ *  plays the full video. Null when it cannot be minted. */
+export async function fetchFullVideoShareUrl(readingId: string): Promise<string | null> {
+  const claim = getClaim(readingId);
+  try {
+    const res = await jsonFetch<{ url?: string }>(`/api/readings/${encodeURIComponent(readingId)}/video-share`, {
+      method: "POST",
+      body: JSON.stringify(claim ? { claimToken: claim } : {}),
+    });
+    return typeof res.url === "string" && res.url ? res.url : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyCheckout(sessionId: string): Promise<{ unlocked: boolean; basic: boolean }> {
   try {
     const res = await jsonFetch<{ unlocked: boolean; basic?: boolean }>(`/api/checkout/verify?session_id=${encodeURIComponent(sessionId)}`);

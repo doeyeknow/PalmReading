@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
+import { fetchFullVideoShareUrl } from "../lib/palm/api";
 import { buildVideoScript, narrationSeconds, type VideoScene } from "../lib/palm/videoScript";
 import { LINE_COLORS, OUTLINE } from "./PalmChart";
 
@@ -1139,21 +1140,37 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   };
 
   /* Sharing sends the video's page, never a file the
-     person must download first (Adam, 2026-12-01). */
+     person must download first (Adam, 2026-12-01). A
+     full reading shares as the full video (Adam,
+     2026-12-03): its link carries the server-minted
+     token that makes the page play the full video. */
   const shareVideo = async () => {
-    const url = `${window.location.origin}/v/${reading.id}`;
+    let url = `${window.location.origin}/v/${reading.id}`;
+    if (tier === "unlocked") {
+      const fullPath = await fetchFullVideoShareUrl(reading.id);
+      if (!fullPath) {
+        setNote("Could not make the full-video link — try again.");
+        return;
+      }
+      url = `${window.location.origin}${fullPath}`;
+    }
     const article = /^[aeiou]/i.test(reading.preview.element) ? "an" : "a";
     const title = `I have ${article} ${reading.preview.element} hand.`;
+    const text = tier === "unlocked"
+      ? "Watch my full palm reading video…"
+      : "See what's written in your palm…";
     try {
       if (navigator.share) {
-        await navigator.share({ title, text: "See what's written in your palm…", url });
+        await navigator.share({ title, text, url });
         return;
       }
       throw new Error("no share sheet");
     } catch {
       try {
         await navigator.clipboard.writeText(url);
-        setNote("Link copied — paste it anywhere to share your video.");
+        setNote(tier === "unlocked"
+          ? "Full-video link copied — paste it anywhere to share your full video."
+          : "Link copied — paste it anywhere to share your video.");
       } catch {
         setNote(url);
       }
@@ -1180,7 +1197,7 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
             <button type="button" className="btn" onClick={record}>⬇ Download video</button>
           )}
           {(phase === "ready" || phase === "done") && (
-            <button type="button" className="btn primary" onClick={() => void shareVideo()}>↗ Share video</button>
+            <button type="button" className="btn primary" onClick={() => void shareVideo()}>↗ {tier === "unlocked" ? "Share full video" : "Share video"}</button>
           )}
           {phase === "done" && downloadUrl && (
             <a className="btn" href={downloadUrl} download="palm-reading.webm">Save video</a>
