@@ -83,7 +83,8 @@ export async function POST(req: NextRequest) {
                   }
                 : {
                     name: "Palm Reading — Full detailed reading",
-                    description: "Unlocks the complete palm reading report for one reading.",
+                    description:
+                      "Complete traditional palm reading with the full findings: hand type and whole-picture synthesis; mounts, thumb, finger profiles and fingertip patterns; Heart, Head, Life, Fate, Sun, Mercury and Mars lines with timing; markings, shaped marks, Girdle, love and wrist lines; karma synthesis; and two-hand comparison when both palms are scanned. One unlock opens both palms in a paired reading.",
                   },
           },
           quantity: 1,
