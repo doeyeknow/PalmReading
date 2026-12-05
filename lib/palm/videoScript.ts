@@ -128,23 +128,24 @@ function countWord(n: number): string {
  *  the line's meaning or a detailed prediction. The Life
  *  line teaser stays on vitality/energy only. */
 const LOCKED_LINE_TEASER: Record<string, string> = {
-  heart: "a past bond still echoes",
-  head: "a future choice is forming",
-  life: "energy shifts are waiting",
-  fate: "work turns are waiting",
-  sun: "recognition may be near",
-  mercury: "words may open doors",
-  mars: "courage may be tested",
-  girdle: "sensitivity is stirring",
-  marriage: "a bond may deepen",
-  rascettes: "grounding is waiting",
+  heart: "a past bond still echoes into your choices",
+  head: "a decision ahead will test your clarity",
+  life: "your energy is shifting toward a new season",
+  fate: "a turn in your work is coming",
+  sun: "recognition is closer than you think",
+  mercury: "your words are about to open a door",
+  mars: "you will need your reserve soon",
+  girdle: "your sensitivity catches what others miss",
+  marriage: "a bond is deepening",
+  rascettes: "your footing is steadier than it feels",
 };
 
 function lockedLineNarration(id: string, index: number, total: number): string {
   const teaser = LOCKED_LINE_TEASER[id] || "its story is waiting";
+  const label = LINE_LABEL[id] || id;
   const prefix = total > 1 && index === 0 ? "First, "
     : total > 1 && index === total - 1 ? "And " : "";
-  const text = `${prefix}${teaser}?`;
+  const text = `${prefix}${label} — ${teaser}.`;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -209,7 +210,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
   scenes.push({
     id: "outline", kind: "outline", title: "Your hand",
     narration: locked
-      ? (detectedIds.length ? "Come close. Watch your hand." : "Come close. See your hand.")
+      ? (detectedIds.length ? "Come close. Watch your lines being traced." : "Come close. See your hand.")
       : clean(`Come close, and let me see your hand. This is your ${input.handSide} hand, and it has a story to tell.`),
     highlight: "whole",
   });
@@ -221,7 +222,7 @@ export function buildVideoScript(input: VideoInput): VideoScene[] {
     id: "type", kind: "type", title: `${input.element} hand`,
     narration: locked
       ? (detectedIds.length
-        ? `${countWord(detectedIds.length)} ${detectedIds.length === 1 ? "line is" : "lines are"} waiting.`
+        ? `Your ${input.element} hand — ${countWord(detectedIds.length).toLowerCase()} ${detectedIds.length === 1 ? "line" : "lines"} traced. Here is what they hint at.`
         : `Your ${input.element} hand is ready.`)
       : clean(`${input.handType}. ${seenSentences(input.summary, 2)}${theme ? ` And the strongest thread in this hand is ${theme}.` : ""}`),
     highlight: "whole",
