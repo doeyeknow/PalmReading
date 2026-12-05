@@ -1,4 +1,4 @@
-import type { ElementName, FingerProfile, HandSide, PalmAnalysis, RidgePattern } from "./types";
+import type { ElementName, FingerProfile, HandSide, PalmScanInputs, RidgePattern } from "./types";
 import { sortByConfidence } from "./types";
 
 /* ------------------------------------------------------------------ */
@@ -603,13 +603,6 @@ export function traceCrease(pts: Pt[], darkAt: (x: number, y: number) => number,
   return { points: out.length >= 4 ? out : [], coverage: out.length >= 4 ? coverage : 0 };
 }
 
-const ELEMENT_TEXT: Record<ElementName, string> = {
-  Earth: "You are practical, grounded and reliable — happiest with work you can touch and finish, and slow to be moved once you've settled on a course. People trust you to follow through, and you value what's real over what's flashy.",
-  Air: "You are quick with ideas and love to talk things through — analytical, curious, and at your best when a problem can be thought out and explained clearly. You need mental stimulation the way others need fresh air.",
-  Fire: "You are energetic and enthusiastic — big-picture, confident and intuitive, keen to be busy and to lead. Your enthusiasms burn bright; the thing to watch is burning out when everything catches fire at once.",
-  Water: "You are sensitive and imaginative — intuitive, empathetic and artistic, feeling deeply and noticing what others miss. Your palm's many fine lines go with that sensitivity: you pick up on atmosphere and feelings nobody says out loud.",
-};
-
 export const FINGER_NAMES = ["Jupiter (index)", "Saturn (middle)", "Apollo (ring)", "Mercury (little)"];
 
 
@@ -617,7 +610,7 @@ export async function analyzePalm(
   photoDataUrl: string,
   handSide: HandSide,
   onProgress?: (step: string) => void
-): Promise<PalmAnalysis> {
+): Promise<PalmScanInputs> {
   const img = await loadImage(photoDataUrl);
   const scale = Math.min(1, 900 / Math.max(img.width, img.height));
   const W0 = Math.max(120, Math.round(img.width * scale));
@@ -1365,11 +1358,6 @@ export async function analyzePalm(
   const calibrated = quarterFound && !!mmPerPx;
 
   const thumbSize = thumbConf >= 80 ? "large" : thumbConf <= 62 ? "small" : "well-proportioned";
-  const thumb = {
-    size: thumbSize,
-    balance: "Will (your drive) and Logic (your clear thinking) look near equal in your thumb — I'd judge the exact segment lengths from the back of your hand, so take this as a tendency, not a precise measure",
-    flexibility: "How far your thumb bends back, I can't tell without your hand in mine — that takes touch — so I leave it out rather than guess",
-  };
 
   const mountOf = (base: string, boost: number) =>
     boost >= 0.6 ? "prominent" : boost >= 0.4 ? "well-developed" : "quiet";
@@ -1383,102 +1371,49 @@ export async function analyzePalm(
   ];
   const dominantMount = mounts.reduce((a, b) => (a.level === "prominent" ? a : b));
 
-  const lineWord = (s: string) => (s === "clear" ? "clearly" : "in a broken, patchy way");
-  const lines: PalmAnalysis["lines"] = {
-    heart: { state: scored.heart.state, confidence: scored.heart.confidence, detail: scored.heart.state === "absent" ? "I can't make out a clear Heart line in your hand, so I'll say nothing about it rather than guess." : `You are warm and affectionate, and you show what you feel openly — I see that in your Heart line, running ${lineWord(scored.heart.state)} across the upper part of your palm.` },
-    head: { state: scored.head.state, confidence: scored.head.confidence, detail: scored.head.state === "absent" ? "I can't make out a clear Head line in your hand, so I'll say nothing about it rather than guess." : `You make decisions with focus and clarity — I read that in your Head line, running ${lineWord(scored.head.state)} across the middle of your palm.` },
-    life: { state: scored.life.state, confidence: scored.life.confidence, detail: scored.life.state === "absent" ? "I can't make out a clear Life line in your hand. Where I can read it, it speaks to vitality and turning points." : `You have strong vitality, and your life turns at real turning points — I read that in your Life line, running ${lineWord(scored.life.state)} around the pad at the base of your thumb.` },
-    fate: { state: scored.fate.state, confidence: scored.fate.confidence, detail: scored.fate.state === "absent" ? "I can't trace a clear Fate line in your hand — that usually means a self-directed life with no single fixed track, not a gap in the reading." : `You steer your own career, and your path feels chosen rather than given — I see that in your Fate line, running ${lineWord(scored.fate.state)} up the center of your palm.` },
-    sun: { state: scored.sun.state, confidence: scored.sun.confidence, detail: scored.sun.state === "absent" ? "I can't trace a clear Sun line in your hand — success for you would come through effort in your work and thinking, rather than a spotlight line." : `You are creative, and your work earns you recognition and appreciation — I look for that in your Sun line, running ${lineWord(scored.sun.state)} under your ring finger.` },
-    mercury: { state: scored.mercury.state, confidence: scored.mercury.confidence, detail: scored.mercury.state === "absent" ? "I can't trace a clear Mercury line in your hand — that's a perfectly fine, neutral sign: this theme simply isn't dominant in your hand." : `You communicate well, think quickly, and have a head for business — I read that in your Mercury line, running ${lineWord(scored.mercury.state)} toward your little finger.` },
-    girdle: { state: scored.girdle.state, confidence: scored.girdle.confidence, detail: "" },
-    mars: { state: scored.mars.state, confidence: scored.mars.confidence, detail: scored.mars.state === "absent" ? "I don't see a sister line running inside your Life line." : "An inner reserve — extra stamina and support when life gets hard. I see it here: a sister line running inside your Life line, the Line of Mars." },
+  /* Scan facts only (Adam, 2026-12-04): states, confidences,
+     traces and finding seeds. Report sentences are generated
+     later by lib/palm/reportGen.ts, after server entitlement. */
+  const lines: PalmScanInputs["lines"] = {
+    heart: { state: scored.heart.state, confidence: scored.heart.confidence },
+    head: { state: scored.head.state, confidence: scored.head.confidence },
+    life: { state: scored.life.state, confidence: scored.life.confidence },
+    fate: { state: scored.fate.state, confidence: scored.fate.confidence },
+    sun: { state: scored.sun.state, confidence: scored.sun.confidence },
+    mercury: { state: scored.mercury.state, confidence: scored.mercury.confidence },
+    girdle: { state: scored.girdle.state, confidence: scored.girdle.confidence },
+    mars: { state: scored.mars.state, confidence: scored.mars.confidence },
   };
-  lines.girdle.detail =
-    scored.girdle.state === "absent"
-      ? "I don't see a Girdle line curving above your Heart line."
-      : `Emotional sensitivity — feeling things deeply. I see a curved line above your Heart line, the Girdle of Venus, and I read it together with your Heart and Head lines. The old books read this line harshly, as excess; I read it simply as sensitivity.`;
-
-  const LINE_NAME: Record<string, string> = { heart: "Heart", head: "Head", life: "Life", fate: "Fate", sun: "Sun", mercury: "Mercury", girdle: "Girdle", mars: "Mars" };
-  const LINE_THEME: Record<string, string> = {
-    heart: "feelings and close relationships",
-    head: "thinking, decisions, and focus",
-    life: "energy, home, and direction",
-    fate: "work, responsibility, and the path you are building",
-    sun: "recognition, confidence, and being seen for what you do",
-    mercury: "communication, business sense, and how you deal with people",
-    girdle: "emotional sensitivity",
-    mars: "inner reserve and stamina",
-  };
-  const markings: string[] = [];
+  const markingFacts: PalmScanInputs["markingFacts"] = [];
   for (const [id, s] of Object.entries(scored)) {
-    const name = LINE_NAME[id] || id;
-    const theme = LINE_THEME[id] || "that part of life";
-    if (s.breaks) markings.push(`On your ${name} line I can see a break — the line stops and then starts again. I read that as an interruption or turning point in ${theme}; because the line continues after the break, I read recovery and a new start after it, not an ending.`);
-    if (s.transitions >= 10) markings.push(`On your ${name} line I can see a chained, link-like texture — instead of one smooth line, it looks like small links joined together. I read that as a stretch where ${theme} felt unsettled, tangled, or stop-and-start rather than steady.`);
+    if (s.breaks) markingFacts.push({ lineId: id, kind: "break" });
+    if (s.transitions >= 10) markingFacts.push({ lineId: id, kind: "chain" });
   }
-  const chinha: string[] = [];
-  if (scored.heart.state === "clear" && scored.heart.transitions >= 6) {
-    chinha.push("A wonderful sign, this: your Heart line ends in a fork beneath your index finger, splitting toward three. I can see the fork clearly; a full three-way split I only claim where all three branches are unmistakable.");
-  }
-
-  const unions =
-    "Significant emotional bonds — never a literal count of relationships. The short lines on the edge of your palm under your little finger point to them; they're the hardest for me to judge from a photograph, so I read them lightly.";
-  const rascettes =
-    "The bracelet lines at your wrist show how settled the base of your hand looks. Clear, even lines read as steadiness; chained or broken-looking lines read as a harder-earned, less settled stretch.";
-  const girdleNote = lines.girdle.detail;
-  const karmaNote =
-    "I think of your hand in three layers. Your major lines are the slow-changing layer — the pattern already set in motion. Your smaller lines are the changeable layer — shaped by what you do now. And the pads of your palm are the deep storehouse, changed only by long, steady effort. That's why, if you show me your hand again in a later photograph, your smaller lines may have changed while the major ones hold their course.";
+  const heartFork = scored.heart.state === "clear" && scored.heart.transitions >= 6;
   const ridgeResolved = ridgePatterns.filter((r) => r.resolvable);
-  const fingertipNote =
-    ridgeResolved.length > 0
-      ? `Now your fingertip ridges — here is what I make of them, finger by finger: ${ridgePatterns.map((r) => (r.resolvable ? `${r.finger}: ${r.note}` : `${r.finger}: couldn't be read (${r.note})`)).join("; ")}. Where a finger's ridges don't show clearly, I claim no pattern for it.`
-      : `I couldn't read any fingertip ridge pattern from this photograph (${ridgePatterns.map((r) => `${r.finger}: ${r.note}`).join("; ")}), so I guess at none of them.`;
-
-  const passedOver = [
-    "How firm or soft your palm feels — I'd need your hand in mine for that, so I leave it out; how it looks, I note with low confidence.",
-    "Your thumb's exact segment lengths — I judge those from the back of the hand, so here I have only its size and set.",
-    "Any line or mark too faint for me to trace — I pass it over rather than guess at it.",
+  const findingSeeds: PalmScanInputs["findingSeeds"] = [
+    { key: "element", title: `${element} hand`, confidence: 78 },
+    { key: "mount", title: `Strongest pad: ${dominantMount.name}`, confidence: 62 },
+    { key: "thumb", title: "Thumb", confidence: thumbConf },
+    { key: "fingertips", title: "Fingertips, tip by tip", confidence: 58 },
+    { key: "ridges", title: "Fingertip ridge patterns", confidence: ridgeResolved.length ? Math.round(ridgeResolved.reduce((a, r) => a + (r.confidence || 0), 0) / ridgeResolved.length) : null },
+    { key: "heart", title: "Heart line", confidence: scored.heart.confidence },
+    { key: "head", title: "Head line", confidence: scored.head.confidence },
+    { key: "life", title: "Life line — vitality, never lifespan", confidence: scored.life.confidence },
+    { key: "fate", title: "Fate line", confidence: scored.fate.confidence },
+    { key: "sun", title: "Sun line", confidence: scored.sun.confidence },
+    { key: "mercury", title: "Mercury line", confidence: scored.mercury.confidence },
+    { key: "girdle", title: "Girdle of Venus — sensitivity", confidence: scored.girdle.confidence },
+    { key: "markings", title: "Subtle details", confidence: 45 },
+    { key: "karma", title: "Three layers: what changes and what holds", confidence: null },
   ];
-
-  const MOUNT_LEAD: Record<string, string> = {
-    Venus: "Warmth, energy and a love of life lead this reading",
-    Jupiter: "Ambition, confidence and a wish to lead lead this reading",
-    Saturn: "Seriousness, patience and a love of structure lead this reading",
-    Apollo: "Creativity, beauty and a wish to be appreciated lead this reading",
-    Mercury: "Communication, quick thinking and business sense lead this reading",
-    Luna: "Imagination, intuition and sensitivity to mood lead this reading",
-  };
-
-  const findings: PalmAnalysis["findings"] = [
-    { title: `${element} hand`, detail: ELEMENT_TEXT[element], confidence: 78 },
-    { title: `Strongest pad: ${dominantMount.name}`, detail: `${MOUNT_LEAD[dominantMount.name] || "One theme leads this reading"}. I see it in your ${dominantMount.name} pad — it stands out against the others, and it colours everything else I read. The quieter pads aren't lacking, just less dominant.`, confidence: 62 },
-    { title: "Thumb", detail: `${thumb.balance} — and the thumb itself is ${thumbSize}.`, confidence: thumbConf },
-    { title: "Fingertips, tip by tip", detail: `${fingerProfiles.map((f) => `${f.name} leans toward ${f.worlds} — ${f.tip} tip, ${f.knots}`).join(". ")}. ${tipBlend}`, confidence: 58 },
-    { title: "Fingertip ridge patterns", detail: fingertipNote, confidence: ridgeResolved.length ? Math.round(ridgeResolved.reduce((a, r) => a + (r.confidence || 0), 0) / ridgeResolved.length) : null },
-    { title: "Heart line", detail: lines.heart.detail, confidence: scored.heart.confidence },
-    { title: "Head line", detail: lines.head.detail, confidence: scored.head.confidence },
-    { title: "Life line — vitality, never lifespan", detail: lines.life.detail, confidence: scored.life.confidence },
-    { title: "Fate line", detail: lines.fate.detail, confidence: scored.fate.confidence },
-    { title: "Sun line", detail: lines.sun.detail, confidence: scored.sun.confidence },
-    { title: "Mercury line", detail: lines.mercury.detail, confidence: scored.mercury.confidence },
-    { title: "Girdle of Venus — sensitivity", detail: girdleNote, confidence: scored.girdle.confidence },
-    { title: "Subtle details", detail: markings.length ? `Traced markings: ${markings.join("; ")}.` : "No break or chain shows clearly on your major lines in this photo." + (chinha.length ? ` ${chinha.join(" ")}` : ""), confidence: 45 },
-    { title: "Three layers: what changes and what holds", detail: karmaNote, confidence: null },
-  ];
-
-  /* Summary (Adam, 2026-11-08): the shape/mount sentence and the
-     quarter/proportions scale sentence are REMOVED at his word —
-     the summary is the element reading alone, no part-talk and no
-     scale talk. (Measures still live in the Measure section.) */
-  const summary = ELEMENT_TEXT[element];
 
   /* Traced paths for the clean chart (Adam, 2026-11-08): each
      classical path is pulled onto the crease the scan actually
      finds in the photograph, so the chart draws THE READER'S OWN
      lines. A line scored absent is left out entirely; a detected
      line the refinement cannot follow keeps its classical path. */
-  const traceNorm: PalmAnalysis["traceNorm"] = {};
+  const traceNorm: PalmScanInputs["traceNorm"] = {};
   /* A traced point must stay on the palm (Adam, 2026-11-30):
      inside the measured hand, below the finger webs, and
      within the chart hand's bounds. Segments break wherever a
@@ -1609,11 +1544,6 @@ export async function analyzePalm(
     handType,
     element,
     handSide,
-    summary,
-    /* Confidence-first (restructure, 2026-11-05): the reading is
-       conducted from its most confident points, so the stored
-       order IS confidence order. */
-    findings: sortByConfidence(findings),
     palmShape,
     fingerLen,
     palmRatio: Math.round(palmRatio * 100) / 100,
@@ -1623,25 +1553,19 @@ export async function analyzePalm(
     palmMM,
     mmPerPx,
     fingerMM,
-    thumb,
+    thumbSize,
+    thumbConfidence: thumbConf,
     fingerProfiles,
     mounts,
+    dominantMountName: dominantMount.name,
     lines,
-    markings,
-    chinha,
-    unions,
-    rascettes,
-    girdleNote,
-    karmaNote,
-    fingertipNote,
+    markingFacts,
+    heartFork,
     ridgePatterns,
-    passedOver,
+    passedOverKeys: ["firmness", "thumbSegments", "faint"],
     photos: { front: true, back: false, fingersFront: false, fingersBack: false },
     ridgeSource: "whole-hand",
     thumbSegments: null,
-    backFingerNote: null,
-    backCloseupNote: null,
-    closeupNote: null,
     geometry: {
       fingerLenV: fingerLenPx.map((l) => Math.round((l / palmLenPx) * 1000) / 1000),
       webV: fingerLenPx.map(() => webFrac),
@@ -1660,5 +1584,6 @@ export async function analyzePalm(
       palmXFrac: [palmLeft / Math.max(1, cw - 1), palmRight / Math.max(1, cw - 1)],
       handMask: { w: dw, h: dh, runs: handMaskRuns },
     },
+    findingSeeds,
   };
 }

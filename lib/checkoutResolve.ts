@@ -4,7 +4,7 @@ import { PalmReadingRow, hashClaimToken, query } from "@/lib/db";
 import { applyGiftDiscount, getUnlockPriceCents } from "@/lib/pricing";
 import { REF_COOKIE, resolveAffiliate } from "@/lib/affiliates";
 
-export const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount`;
+export const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount`;
 
 /** Resolve the caller's reading row: signed-in owner, or a guest
  *  row via claim token. */

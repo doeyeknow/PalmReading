@@ -71,7 +71,7 @@ export default function CloseupCapture({
       } catch {
         profiles = null;
       }
-      const payload: { fingersFront?: RidgePattern[]; fingersBack?: boolean; backCloseupNote?: string } = {};
+      const payload: { fingersFront?: RidgePattern[]; fingersBack?: boolean; backCloseupAgrees?: boolean } = {};
       if (photos.fingersFront) {
         const res = await analyzeFingerCloseup(photos.fingersFront, handSide, "front").catch(() => null);
         /* Provided-but-unassigned still sends an empty array: the
@@ -82,8 +82,8 @@ export default function CloseupCapture({
       if (photos.fingersBack) {
         payload.fingersBack = true;
         if (profiles) {
-          const note = await analyzeBackCloseup(photos.fingersBack, handSide, profiles).catch(() => null);
-          if (note) payload.backCloseupNote = note;
+          const agrees = await analyzeBackCloseup(photos.fingersBack, handSide, profiles).catch(() => null);
+          if (agrees) payload.backCloseupAgrees = true;
         }
       }
       await patchCloseups(readingId, payload);

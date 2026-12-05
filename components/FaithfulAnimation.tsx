@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { ElementName, PalmAnalysis } from "../lib/palm/types";
+import type { ElementName, PalmScanInputs } from "../lib/palm/types";
 
 /**
  * Faithful port of the original static palm app's animation drivers.
@@ -352,20 +352,18 @@ const LINE_ANCHORS: Record<string, [number, number]> = {
 // actually traced, one beat for a forked Heart ending (Sen's trident
 // note, carried in words — no trident glyph is invented), and, when
 // nothing was traced, a single honest passed-over beat.
-function detectedMarkBeats(a: PalmAnalysis): MarkBeat[] {
+function detectedMarkBeats(a: PalmScanInputs): MarkBeat[] {
   const beats: MarkBeat[] = [];
-  for (const m of a.markings) {
-    const br = m.match(/^break on the (\w+) line$/);
-    const ch = m.match(/^chained texture on the (\w+) line$/);
-    if (br) {
-      const id = br[1], [x, y] = LINE_ANCHORS[id] || [196, 183];
+  for (const m of a.markingFacts || []) {
+    const id = m.lineId;
+    const [x, y] = LINE_ANCHORS[id] || [196, 183];
+    if (m.kind === "break") {
       beats.push({ key: `det-break-${id}`, hl: [id], glyph: markGlyph("break", x, y), cap: `Break on the ${id.charAt(0).toUpperCase() + id.slice(1)} line — the line is interrupted here.` });
-    } else if (ch) {
-      const id = ch[1], [x, y] = LINE_ANCHORS[id] || [196, 183];
+    } else {
       beats.push({ key: `det-chain-${id}`, hl: [id], glyph: markGlyph("chain", x, y), cap: `Chained texture on the ${id.charAt(0).toUpperCase() + id.slice(1)} line — a series of linked loops.` });
     }
   }
-  if (a.chinha.length) beats.push({ key: "det-trident", hl: ["heart"], glyph: "", cap: "Forked Heart ending — a triple fork under the index finger is a magnificent sign." });
+  if (a.heartFork) beats.push({ key: "det-trident", hl: ["heart"], glyph: "", cap: "Forked Heart ending — a triple fork under the index finger is a magnificent sign." });
   if (!beats.length) beats.push({ key: "det-none", hl: [], glyph: "", cap: "No break or chain is clearly traced on the major lines in this photograph." });
   return beats;
 }
@@ -378,7 +376,7 @@ const SHORT_FINGER = ["Index", "Middle", "Ring", "Little"];
 // finger takes its detected tip shape, and knot rings appear only on
 // fingers whose joints the scan found marked. Open at the base, like
 // every other finger chart, so the fingers read as attached.
-function detectedFingersSVG(a: PalmAnalysis) {
+function detectedFingersSVG(a: PalmScanInputs) {
   let fingers = "";
   FING_SLOTS.forEach((s, i) => {
     const [cx, w, base, len] = s;
@@ -458,7 +456,7 @@ function mirrorWrap(svg: string) {
 }
 
 // ---------- the persistent stage chart ----------
-function stageChartSVG(analysis: PalmAnalysis | null, mirror: boolean) {
+function stageChartSVG(analysis: PalmScanInputs | null, mirror: boolean) {
   const ruling = (() => {
     if (!analysis) return null;
     const p = analysis.mounts.find((m) => m.level === "prominent");
@@ -511,7 +509,7 @@ function introZoomSVG() {
 // ---------- driver component ----------
 export type FaithfulMode = "scan" | "reading" | "hero";
 
-export default function FaithfulAnimation({ mode, analysis, onDone, onPhase, startFinished }: { mode: FaithfulMode; analysis?: PalmAnalysis | null; onDone?: () => void; onPhase?: (phase: string) => void; startFinished?: boolean }) {
+export default function FaithfulAnimation({ mode, analysis, onDone, onPhase, startFinished }: { mode: FaithfulMode; analysis?: PalmScanInputs | null; onDone?: () => void; onPhase?: (phase: string) => void; startFinished?: boolean }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -550,13 +548,13 @@ export default function FaithfulAnimation({ mode, analysis, onDone, onPhase, sta
       : "The hand, read in order — each step is taken up in the sections below.";
   const thumbSpec = (() => {
     if (!a) return { size: null as string | null, balance: null as string | null, flex: null as string | null };
-    const size = a.thumb.size === "large" ? "large" : a.thumb.size === "small" ? "small" : "average";
-    /* Back-photo segments, when present, decide the balance exactly;
-       otherwise fall back to the front-photo balance wording. */
+    const size = a.thumbSize === "large" ? "large" : a.thumbSize === "small" ? "small" : "average";
+    /* Back-photo segments, when present, decide the balance;
+       without them the balance stays unjudged here. */
     const bal = a.thumbSegments
       ? a.thumbSegments.willPct >= 55 ? "will" : a.thumbSegments.logicPct >= 55 ? "logic" : "equal"
-      : /near equal/i.test(a.thumb.balance) ? "equal" : /Will longer/i.test(a.thumb.balance) ? "will" : /Logic longer/i.test(a.thumb.balance) ? "logic" : "equal";
-    const flex = /not judged/i.test(a.thumb.flexibility) ? null : /supple/i.test(a.thumb.flexibility) ? "supple" : /stiff/i.test(a.thumb.flexibility) ? "stiff" : null;
+      : "equal";
+    const flex = a.thumbFlexibility === "flexible" ? "supple" : a.thumbFlexibility === "stiff" ? "stiff" : null;
     return { size, balance: bal, flex };
   })();
   const lineIds = (() => {

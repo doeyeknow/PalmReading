@@ -271,7 +271,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
     (async () => {
       try {
         if (sessionId) {
-          await verifyCheckout(sessionId); /* advisory only; the re-GET below decides */
+          await verifyCheckout(sessionId, readingId); /* auto-loads + stores the signed certificate; fetchReading verifies it locally before generating */
         }
         const r = await fetchReading(readingId);
         if (!alive) return;

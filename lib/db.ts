@@ -96,7 +96,7 @@ export function ensureSchema(): Promise<void> {
         reading_id TEXT NOT NULL,
         claim_token_hash TEXT,
         created_at BIGINT NOT NULL,
-        data JSONB NOT NULL,
+        data JSONB,
         unlocked BOOLEAN NOT NULL DEFAULT false,
         unlocked_at TIMESTAMPTZ
       )`);
@@ -107,6 +107,11 @@ export function ensureSchema(): Promise<void> {
         `CREATE UNIQUE INDEX IF NOT EXISTS palm_readings_user_reading_uidx ON palm_readings (user_id, reading_id) WHERE user_id IS NOT NULL`,
       );
       await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS claim_token_hash TEXT`);
+      await query(`ALTER TABLE palm_readings ALTER COLUMN data DROP NOT NULL`);
+      await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS hand_side TEXT`);
+      await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS pair_id TEXT`);
+      await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS share_data JSONB`);
+      await query(`UPDATE palm_readings SET hand_side = lower(data->>'handSide') WHERE hand_side IS NULL AND data IS NOT NULL AND lower(data->>'handSide') IN ('left','right')`);
       await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS unlocked BOOLEAN NOT NULL DEFAULT false`);
       await query(`ALTER TABLE palm_readings ADD COLUMN IF NOT EXISTS unlocked_at TIMESTAMPTZ`);
       // Audit trail for free promo-code unlocks: one row per reading
@@ -366,6 +371,9 @@ export interface PalmReadingRow {
   claim_token_hash: string | null;
   created_at: number;
   data: unknown;
+  hand_side?: string | null;
+  pair_id?: string | null;
+  share_data?: unknown;
   unlocked: boolean;
   unlocked_at: string | null;
   basic?: boolean;
@@ -413,15 +421,30 @@ export function toReadingResponse(
     basic,
     giftDiscount: row.gift_discount === true,
     ...(pair ? { pairId: pair.pairId } : {}),
-    preview: derivePreview(row.data),
+    preview: row.data ? derivePreview(row.data) : {
+      handType: null,
+      element: null,
+      handSide: handSideOfRow(row),
+      summary: null,
+      topFindings: null,
+      findingCount: 0,
+      lockedTitles: [],
+      traceNorm: null,
+      skinTone: null,
+      photoOverlay: null,
+    },
   };
-  if (unlocked) out.data = sortDataFindings(row.data);
-  else if (basic) out.basicData = deriveBasicData(row.data);
+  if (row.data && unlocked) out.data = sortDataFindings(row.data);
+  else if (row.data && basic) out.basicData = deriveBasicData(row.data);
   return out;
 }
 
-/** The hand side a stored row belongs to, from its data. */
+/** The hand side a stored row belongs to. New local-scan rows
+ *  carry only this minimal pairing fact server-side; legacy rows
+ *  fall back to their stored payload. */
 export function handSideOfRow(row: PalmReadingRow): "left" | "right" | null {
+  const direct = String(row.hand_side || "").toLowerCase();
+  if (direct === "left" || direct === "right") return direct;
   const s = String(derivePreview(row.data).handSide || "").toLowerCase();
   return s === "left" || s === "right" ? s : null;
 }

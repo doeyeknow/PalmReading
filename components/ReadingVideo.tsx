@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
-import { fetchFullVideoShareUrl } from "../lib/palm/api";
+import { fetchFullVideoShareUrl, uploadShareSnapshot } from "../lib/palm/api";
+import { generateBasicReport, generateFullReport } from "../lib/palm/reportGen";
 import { buildVideoScript, narrationSeconds, type VideoScene } from "../lib/palm/videoScript";
 import { LINE_COLORS, OUTLINE } from "./PalmChart";
 
@@ -673,31 +674,37 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
   onClose: () => void;
 }) {
   const tier = reading.unlocked ? "unlocked" : reading.basic ? "basic" : "locked";
+  /* Full/basic report data is generated in this browser only
+     when the reading already carries a verified entitlement
+     (owner certificate, or a valid full-video share token on
+     the public page). Locked previews never generate it. */
+  const fullData = reading.data ?? (reading.unlocked && reading.localInputs ? generateFullReport(reading.localInputs) : undefined);
+  const basicData = reading.basicData ?? (reading.basic && !reading.unlocked && reading.localInputs ? generateBasicReport(reading.localInputs) : undefined);
   const scenes = useMemo(() => buildVideoScript({
     handType: reading.preview.handType,
     element: reading.preview.element,
     handSide: reading.preview.handSide,
     summary: reading.preview.summary,
     tier,
-    analysis: reading.unlocked ? reading.data ?? null : null,
-    findings: reading.unlocked && reading.data
-      ? reading.data.findings
-      : reading.basic && reading.basicData
-        ? reading.basicData.findings
+    analysis: reading.unlocked ? fullData ?? null : null,
+    findings: reading.unlocked && fullData
+      ? fullData.findings
+      : reading.basic && basicData
+        ? basicData.findings
         : reading.preview.topFindings,
-    traceNorm: (reading.unlocked && reading.data?.traceNorm)
-      || (reading.basic && reading.basicData?.traceNorm)
+    traceNorm: (reading.unlocked && fullData?.traceNorm)
+      || (reading.basic && basicData?.traceNorm)
       || reading.preview.traceNorm || null,
     lockedTitles: reading.preview.lockedTitles || [],
   }), [reading, tier]);
-  const traces = (reading.unlocked && reading.data?.traceNorm)
-    || (reading.basic && reading.basicData?.traceNorm)
+  const traces = (reading.unlocked && fullData?.traceNorm)
+    || (reading.basic && basicData?.traceNorm)
     || reading.preview.traceNorm || {};
   // Only lines the scan actually found are ever drawn.
   const foundTraces = Object.fromEntries(
     Object.entries(traces).filter(([id, segs]) => {
       if (!segs.some((s) => s.length >= 2)) return false;
-      const line = reading.unlocked ? reading.data?.lines?.[id] : undefined;
+      const line = reading.unlocked ? fullData?.lines?.[id] : undefined;
       if (line && /not visible|absent|missing|unseen/i.test(line.state || "")) return false;
       return true;
     }),
@@ -727,11 +734,11 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
     }
     return {};
   };
-  const skinTone = (reading.unlocked && reading.data?.skinTone)
-    || (reading.basic && reading.basicData?.skinTone)
+  const skinTone = (reading.unlocked && fullData?.skinTone)
+    || (reading.basic && basicData?.skinTone)
     || reading.preview.skinTone || null;
-  const geometry = (reading.unlocked && reading.data?.photoOverlay)
-    || (reading.basic && reading.basicData?.photoOverlay)
+  const geometry = (reading.unlocked && fullData?.photoOverlay)
+    || (reading.basic && basicData?.photoOverlay)
     || reading.preview.photoOverlay || null;
   const mirror = reading.preview.handSide === "right";
   const contour = useMemo(() => (geometry ? maskContour(geometry) : []), [geometry]);
@@ -1161,15 +1168,14 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
      2026-12-03): its link carries the server-minted
      token that makes the page play the full video. */
   const shareVideo = async () => {
-    let url = `${window.location.origin}/v/${reading.id}`;
-    if (tier === "unlocked") {
-      const fullPath = await fetchFullVideoShareUrl(reading.id);
-      if (!fullPath) {
-        setNote("Could not make the full-video link — try again.");
-        return;
-      }
-      url = `${window.location.origin}${fullPath}`;
+    const sharePath = tier === "unlocked"
+      ? await fetchFullVideoShareUrl(reading.id)
+      : await uploadShareSnapshot(reading.id, false);
+    if (!sharePath) {
+      setNote("Could not make the share link — try again.");
+      return;
     }
+    const url = sharePath.startsWith("http") ? sharePath : `${window.location.origin}${sharePath}`;
     const article = /^[aeiou]/i.test(reading.preview.element) ? "an" : "a";
     const title = `I have ${article} ${reading.preview.element} hand.`;
     const text = tier === "unlocked"

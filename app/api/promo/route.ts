@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
   let row: PalmReadingRow | null = null;
   if (user) {
     const owned = await query<PalmReadingRow>(
-      `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+      `SELECT user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount
        FROM palm_readings WHERE user_id = $1 AND reading_id = $2`,
       [user.id, readingId],
     );
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
   }
   if (!row && claimToken) {
     const guest = await query<PalmReadingRow>(
-      `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+      `SELECT user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount
        FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
       [readingId, hashClaimToken(claimToken)],
     );

@@ -98,12 +98,19 @@ export default function Dashboard() {
   }
   useEffect(() => {
     let alive = true;
-    fetchMe().then(async (me) => {
+    (async () => {
+      /* Scans live on this device: list them whether or not
+         an account session is available. Signing in claims
+         the payment/entitlement records, not the scans. */
+      const localRows = buildRows(await fetchMyReadings().catch(() => []));
       if (!alive) return;
-      if (me && me.configured === false) { setState("unconfigured"); return; }
-      if (!me?.user) { setState("signedout"); return; }
+      setRows(localRows);
+      const me = await fetchMe().catch(() => null);
+      if (!alive) return;
+      if (me && me.configured === false) { setState(localRows.length ? "ready" : "unconfigured"); return; }
+      if (!me?.user) { setState(localRows.length ? "ready" : "signedout"); return; }
       await load();
-    }).catch(() => { if (alive) setState("signedout"); });
+    })();
     return () => { alive = false; };
   }, []);
 
@@ -128,7 +135,7 @@ export default function Dashboard() {
       {state === "signedout" && (
         <div className="card scan-card">
           <h3 className="display" style={{ fontSize: 26, fontWeight: 600 }}>Sign in to see your scans</h3>
-          <p className="soft">Your readings are saved to your account. Guest readings scanned on this device are claimed into your account when you sign in.</p>
+          <p className="soft">Scans stay on this device. Signing in claims your payment and unlock records so certificates can be reissued.</p>
           <label className="field">Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
           <label className="field">Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
           <div className="cam-actions">
@@ -141,7 +148,7 @@ export default function Dashboard() {
       {state === "ready" && rows.length === 0 && (
         <div className="card scan-card">
           <h3 className="display" style={{ fontSize: 26, fontWeight: 600 }}>No scans yet</h3>
-          <p className="soft">Scan a hand and the reading will be saved here.</p>
+          <p className="soft">Scan a hand and the reading will be saved on this device.</p>
           <a className="btn primary" href="/scan">Scan your hand</a>
         </div>
       )}

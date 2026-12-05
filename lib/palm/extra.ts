@@ -25,11 +25,10 @@ import {
   traceCrease,
   skinMask,
 } from "./analysis";
-import { fingertipNoteFromRidges } from "./reading";
 import type {
   FingerProfile,
   HandSide,
-  PalmAnalysis,
+  PalmScanInputs,
   RidgePattern,
   ThumbSegments,
 } from "./types";
@@ -138,7 +137,7 @@ function knotsOf(widths: number[]): string {
 
 export interface BackResult {
   thumbSegments: ThumbSegments | null;
-  backFingerNote: string | null;
+  backFingerAgrees: boolean;
 }
 
 /* Thumb segments from the back photo: the thumb sticks out sideways
@@ -256,7 +255,7 @@ export async function analyzeBackHand(
     if (!g) return null;
     const o = orientation(g);
     const thumbSegments = measureThumbSegments(g, o);
-    let backFingerNote: string | null = null;
+    let backFingerAgrees = false;
     const dorsal = measureDorsalFingers(g, o);
     if (dorsal) {
       const resolved = dorsal
@@ -264,9 +263,9 @@ export async function analyzeBackHand(
         .filter((p) => p.d && p.f);
       const agreeing = resolved.every((p) => p.d!.tip === p.f.tip && p.d!.knots === p.f.knots);
       if (resolved.length >= 3 && agreeing)
-        backFingerNote = "The back of your hand confirms the same tip shapes and joints.";
+        backFingerAgrees = true;
     }
-    return { thumbSegments, backFingerNote };
+    return { thumbSegments, backFingerAgrees };
   } catch {
     return null;
   }
@@ -419,7 +418,7 @@ export async function analyzeBackCloseup(
   photoDataUrl: string,
   handSide: HandSide,
   frontProfiles: FingerProfile[],
-): Promise<string | null> {
+): Promise<boolean | null> {
   try {
     const g = await prepGrid(photoDataUrl);
     if (!g) return null;
@@ -458,7 +457,7 @@ export async function analyzeBackCloseup(
       if (tipShapeFromProfile(tipFirst) === front.tip) agreeing++;
     }
     if (checked >= 3 && agreeing === checked)
-      return "The close-up of the backs of your fingers confirms the same tip shapes.";
+      return true;
     return null;
   } catch {
     return null;
@@ -467,21 +466,13 @@ export async function analyzeBackCloseup(
 
 /* ---------------- merging ---------------- */
 
-export function thumbSegmentBalance(s: ThumbSegments): string {
-  if (s.willPct >= 55)
-    return `Measured from the back of your hand, your thumb's tip segment (Will — drive) is the longer one at about ${s.willPct}%, against ${s.logicPct}% for the second segment (Logic — clear thinking) — so drive leads, and thinking follows`;
-  if (s.logicPct >= 55)
-    return `Measured from the back of your hand, your thumb's second segment (Logic — clear thinking) is the longer one at about ${s.logicPct}%, against ${s.willPct}% for the tip segment (Will — drive) — so clear thinking leads, and drive follows`;
-  return `Measured from the back of your hand, your thumb's two segments are near equal — about ${s.willPct}% tip (Will — drive) and ${s.logicPct}% second segment (Logic — clear thinking) — so drive and clear thinking balance each other`;
-}
-
 export interface ExtraPhotos {
   /** Null = back photo not provided. */
   back: BackResult | null;
   /** Null = front finger close-up not provided. */
   fingersFront: CloseupResult | null;
   /** Null = back finger close-up not provided. */
-  fingersBack: { note: string | null } | null;
+  fingersBack: { agrees: boolean } | null;
 }
 
 /* Merge extra-photo results into a front-photo analysis. Existing
@@ -490,21 +481,17 @@ export interface ExtraPhotos {
  * fingertip patterns (when a close-up resolves a finger). Findings
  * and the passed-over list are refreshed to match, so the stored
  * report never shows a stale summary. */
-export function mergeExtraPhotos(base: PalmAnalysis, extra: ExtraPhotos): PalmAnalysis {
-  const a: PalmAnalysis = JSON.parse(JSON.stringify(base)) as PalmAnalysis;
+export function mergeExtraPhotos(base: PalmScanInputs, extra: ExtraPhotos): PalmScanInputs {
+  const a: PalmScanInputs = JSON.parse(JSON.stringify(base)) as PalmScanInputs;
   a.photos = {
     front: true,
     back: extra.back !== null,
     fingersFront: extra.fingersFront !== null,
     fingersBack: extra.fingersBack !== null,
   };
-  if (extra.back?.thumbSegments) {
-    a.thumbSegments = extra.back.thumbSegments;
-    a.thumb = { ...a.thumb, balance: thumbSegmentBalance(extra.back.thumbSegments) };
-    a.passedOver = a.passedOver.filter((p) => !p.startsWith("Exact thumb segment lengths"));
-  }
-  if (extra.back?.backFingerNote) a.backFingerNote = extra.back.backFingerNote;
-  if (extra.fingersBack?.note) a.backCloseupNote = extra.fingersBack.note;
+  if (extra.back?.thumbSegments) a.thumbSegments = extra.back.thumbSegments;
+  if (extra.back?.backFingerAgrees) a.backFingerAgrees = true;
+  if (extra.fingersBack?.agrees) a.backCloseupAgrees = true;
   let replaced = 0;
   if (extra.fingersFront && extra.fingersFront.assigned) {
     for (const entry of extra.fingersFront.patterns) {
@@ -515,49 +502,18 @@ export function mergeExtraPhotos(base: PalmAnalysis, extra: ExtraPhotos): PalmAn
     if (replaced > 0) {
       for (const r of a.ridgePatterns) if (!r.source) r.source = "whole-hand";
       a.ridgeSource = a.ridgePatterns.every((r) => r.source === "close-up") ? "close-up" : "mixed";
-      a.fingertipNote = fingertipNoteFromRidges(a.ridgePatterns);
-      for (const f of a.findings) {
-        if (f.title === "Fingertip ridge patterns") f.detail = a.fingertipNote;
-        if (f.title === "What was passed over") f.detail = a.fingertipNote;
-      }
-      a.passedOver = a.passedOver.filter(
-        (p) => !a.ridgePatterns.some((r) => r.resolvable && p.startsWith(`${r.finger} fingertip ridges`)),
-      );
+      const resolved = a.ridgePatterns.filter((r) => r.resolvable);
+      const seed = a.findingSeeds.find((f) => f.key === "ridges");
+      if (seed) seed.confidence = resolved.length ? Math.round(resolved.reduce((sum, r) => sum + (r.confidence || 0), 0) / resolved.length) : null;
     }
   }
   if (extra.fingersFront?.shapes?.length) {
-    /* Fingertip shape is the third photo's job (Adam, 2026-11-09):
-       its closer rows re-judge each tip and its knots, and the
-       tip-by-tip finding is rebuilt in the wide reader's words. */
-    let shapeChanged = 0;
     for (const sh of extra.fingersFront.shapes) {
       const fp = a.fingerProfiles.find((f) => f.name === sh.finger);
-      if (fp && (fp.tip !== sh.tip || fp.knots !== sh.knots)) { fp.tip = sh.tip; fp.knots = sh.knots; shapeChanged++; }
-    }
-    if (shapeChanged) {
-      const counts = new Map<string, number>();
-      for (const f of a.fingerProfiles) counts.set(f.tip, (counts.get(f.tip) || 0) + 1);
-      const top = [...counts.entries()].sort((x, y) => y[1] - x[1])[0];
-      const tipBlend = counts.size === 1
-        ? `Every fingertip you show me is ${top[0]}.`
-        : `Mostly ${top[0]} tips, with a mix — I read each finger on its own, never forcing one label.`;
-      for (const f of a.findings)
-        if (f.title === "Fingertips, tip by tip")
-          f.detail = `${a.fingerProfiles.map((fp) => `${fp.name} leans toward ${fp.worlds} — ${fp.tip} tip, ${fp.knots}`).join(". ")}. ${tipBlend}`;
+      if (fp) { fp.tip = sh.tip; fp.knots = sh.knots; }
     }
   }
-  if (extra.fingersFront && !extra.fingersFront.assigned) {
-    a.closeupNote =
-      "You added a close-up of your fingertips, but its ridges couldn't be separated finger by finger, so the patterns from your palm photo stand.";
-  }
-  for (const f of a.findings) {
-    if (f.title === "Thumb" && extra.back?.thumbSegments)
-      f.detail = `Your thumb is ${a.thumb.size}. ${a.thumb.balance}.`;
-    if (f.title === "Fingertips, tip by tip") {
-      if (a.backFingerNote) f.detail = `${f.detail} ${a.backFingerNote}`;
-      if (a.backCloseupNote) f.detail = `${f.detail} ${a.backCloseupNote}`;
-    }
-  }
+  if (extra.fingersFront && !extra.fingersFront.assigned) a.closeupUnassigned = true;
   return a;
 }
 
@@ -1026,19 +982,6 @@ async function buildCloseField(photoDataUrl: string): Promise<CloseField | null>
 /* Line details in the wide reader's own words, regenerated when
  * the close-up re-judges a line, so text and chart never disagree. */
 const lineWordC = (s: string) => (s === "clear" ? "clearly" : "in a broken, patchy way");
-function lineDetailC(id: string, state: string): string {
-  switch (id) {
-    case "heart": return state === "absent" ? "I can't make out a clear Heart line in your hand, so I'll say nothing about it rather than guess." : `You are warm and affectionate, and you show what you feel openly — I see that in your Heart line, running ${lineWordC(state)} across the upper part of your palm.`;
-    case "head": return state === "absent" ? "I can't make out a clear Head line in your hand, so I'll say nothing about it rather than guess." : `You make decisions with focus and clarity — I read that in your Head line, running ${lineWordC(state)} across the middle of your palm.`;
-    case "life": return state === "absent" ? "I can't make out a clear Life line in your hand. Where I can read it, it speaks to vitality and turning points." : `You have strong vitality, and your life turns at real turning points — I read that in your Life line, running ${lineWordC(state)} around the pad at the base of your thumb.`;
-    case "fate": return state === "absent" ? "I can't trace a clear Fate line in your hand — that usually means a self-directed life with no single fixed track, not a gap in the reading." : `You steer your own career, and your path feels chosen rather than given — I see that in your Fate line, running ${lineWordC(state)} up the center of your palm.`;
-    case "sun": return state === "absent" ? "I can't trace a clear Sun line in your hand — success for you would come through effort in your work and thinking, rather than a spotlight line." : `You are creative, and your work earns you recognition and appreciation — I look for that in your Sun line, running ${lineWordC(state)} under your ring finger.`;
-    case "mercury": return state === "absent" ? "I can't trace a clear Mercury line in your hand — that's a perfectly fine, neutral sign: this theme simply isn't dominant in your hand." : `You communicate well, think quickly, and have a head for business — I read that in your Mercury line, running ${lineWordC(state)} toward your little finger.`;
-    case "mars": return state === "absent" ? "I don't see a sister line running inside your Life line." : "An inner reserve — extra stamina and support when life gets hard. I see it here: a sister line running inside your Life line, the Line of Mars.";
-    default: return "";
-  }
-}
-
 /** Study the palm close-up (Adam, 2026-11-09 — his division of
  *  the sitting): the FIRST photo fixes the basic shape of the
  *  hand and where everything sits; the close-up is read for the
@@ -1057,13 +1000,13 @@ function lineDetailC(id: string, state: string): string {
  *  wide photo's lines stand and the note says so. */
 export async function applyPalmCloseup(
   photoDataUrl: string,
-  base: PalmAnalysis,
+  base: PalmScanInputs,
   frontDataUrl?: string,
-): Promise<PalmAnalysis | null> {
+): Promise<PalmScanInputs | null> {
   try {
     const cf = await buildCloseField(photoDataUrl);
     if (!cf) return null;
-    const a: PalmAnalysis = JSON.parse(JSON.stringify(base)) as PalmAnalysis;
+    const a: PalmScanInputs = JSON.parse(JSON.stringify(base)) as PalmScanInputs;
     a.photos = { front: true, back: !!a.photos?.back, fingersFront: !!a.photos?.fingersFront, fingersBack: !!a.photos?.fingersBack, palmClose: true };
 
     type Win = { Ax: number; Ay: number; Sx: number; Sy: number; rot: number };
@@ -1374,8 +1317,9 @@ export async function applyPalmCloseup(
           a.lines[id] = {
             state: stateC,
             confidence: Math.round(clamp(28 + fracC * 62, 28, 90)),
-            detail: lineDetailC(id, stateC),
           };
+          const seed = a.findingSeeds.find((f) => f.key === id);
+          if (seed) seed.confidence = a.lines[id].confidence;
           if (wideState === "absent" && stateC !== "absent") foundNew.push(id);
         }
       }
@@ -1388,14 +1332,8 @@ export async function applyPalmCloseup(
       if (skin) a.skinTone = skin;
     }
 
-    const nameList = (ids: string[]) => {
-      const names = ids.map((id) => LINE_NAMES[id] || id);
-      return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
-    };
-    a.palmCloseupNote = closeupRegistered
-      ? "Your lines were read from the close-up of your palm — your first photo fixed the shape of your hand and where everything sits, and the close-up, matched to it point by point, drew the lines."
-        + (foundNew.length ? ` It brought out your ${nameList(foundNew)} line${foundNew.length > 1 ? "s" : ""}, which the first photo couldn't show.` : "")
-      : "Your palm close-up couldn't be matched to your first photo, so your lines stand as the first photo read them.";
+    a.palmCloseupRegistered = closeupRegistered;
+    a.palmCloseupFoundNew = foundNew;
     return a;
   } catch {
     return null;

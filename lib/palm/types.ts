@@ -163,6 +163,63 @@ export interface PalmBasicData {
   photoOverlay?: PhotoOverlayGeometry | null;
 }
 
+export interface PalmLineInput {
+  state: string;
+  confidence: number;
+}
+
+export interface PalmFindingSeed {
+  key: string;
+  title: string;
+  confidence: number | null;
+}
+
+/** Scan facts stored on the device. This deliberately carries
+ *  measurements, detected-line states/confidences, traces and
+ *  preview seeds only — no generated report sentences. Report
+ *  text is generated later, client-side, after the server
+ *  confirms the matching entitlement. */
+export interface PalmScanInputs {
+  handType: string;
+  element: ElementName;
+  handSide: HandSide;
+  palmShape: string;
+  fingerLen: string;
+  palmRatio: number;
+  midPct: number;
+  calibrated: boolean;
+  quarterFound: boolean;
+  palmMM: number | null;
+  mmPerPx: number | null;
+  fingerMM: number[] | null;
+  thumbSize: string;
+  thumbConfidence: number;
+  fingerProfiles: FingerProfile[];
+  mounts: { name: string; level: string }[];
+  dominantMountName: string;
+  lines: Record<string, PalmLineInput>;
+  markingFacts: Array<{ lineId: string; kind: "break" | "chain" }>;
+  heartFork: boolean;
+  ridgePatterns: RidgePattern[];
+  passedOverKeys: Array<"firmness" | "thumbSegments" | "faint">;
+  photos?: { front: boolean; back: boolean; fingersFront: boolean; fingersBack: boolean; palmClose?: boolean };
+  ridgeSource?: "whole-hand" | "close-up" | "mixed";
+  thumbSegments?: ThumbSegments | null;
+  backFingerAgrees?: boolean;
+  backCloseupAgrees?: boolean;
+  closeupUnassigned?: boolean;
+  palmCloseupRegistered?: boolean;
+  palmCloseupFoundNew?: string[];
+  dominantHand?: "left" | "right" | null;
+  thumbFlexibility?: "flexible" | "some" | "stiff" | null;
+  palmFirmness?: "firm" | "medium" | "soft" | null;
+  geometry: { fingerLenV: number[]; webV: number[]; fU: number[] };
+  traceNorm: Record<string, Array<Array<[number, number]>>>;
+  skinTone?: { base: string; light: string; dark: string } | null;
+  photoOverlay?: PhotoOverlayGeometry | null;
+  findingSeeds: PalmFindingSeed[];
+}
+
 export interface ServerReading {
   id: string;
   createdAt: number;
@@ -176,6 +233,11 @@ export interface ServerReading {
   preview: ServerPreview;
   data?: PalmAnalysis;
   basicData?: PalmBasicData;
+  /** On-device scan facts for local readings and explicit
+   *  share snapshots. Report text is generated from these
+   *  only after server entitlement confirms the tier. */
+  localInputs?: PalmScanInputs;
+  localOnly?: boolean;
 }
 
 /** Confidence-first ordering (restructure, 2026-11-05): the
@@ -200,22 +262,6 @@ export function firstSentence(detail: string): string {
   const t = detail.trim();
   const m = t.match(/^[^.!?]+[.!?]/);
   return m ? m[0].trim() : t;
-}
-
-export function previewFromAnalysis(a: PalmAnalysis): ServerPreview {
-  const sorted = sortByConfidence(a.findings);
-  return {
-    handType: a.handType,
-    element: a.element,
-    handSide: a.handSide,
-    summary: a.summary,
-    topFindings: sorted.slice(0, 5).map((f) => ({ ...f, detail: firstSentence(f.detail) })),
-    findingCount: sorted.length,
-    lockedTitles: sorted.slice(5).map((f) => f.title),
-    traceNorm: a.traceNorm ?? null,
-    skinTone: a.skinTone ?? null,
-    photoOverlay: a.photoOverlay ?? null,
-  };
 }
 
 export function topFindingsFrom(a: PalmAnalysis): Finding[] {

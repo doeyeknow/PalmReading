@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { dbConfigured, ensureSchema, handSideOfRow, hashClaimToken } from "@/lib/db";
+import { PalmReadingRow, dbConfigured, ensureSchema, handSideOfRow, hashClaimToken, query } from "@/lib/db";
 import { getBasicPriceCents } from "@/lib/pricing";
 import { getStripe } from "@/lib/stripe";
 import { resolveFullPrice, resolveReadingRow } from "@/lib/checkoutResolve";
@@ -35,9 +35,18 @@ export async function POST(req: NextRequest) {
   let pairId = "";
   let pairUnlocked = false;
   let pairBasic = false;
-  if (body?.pairId && body.pairId !== readingId) {
-    const pairRes = await resolveReadingRow(req, body.pairId, body.pairClaimToken ?? "");
-    const pairRow = pairRes.row;
+  const pairCandidate = body?.pairId || row.pair_id || "";
+  if (pairCandidate && pairCandidate !== readingId) {
+    const pairRes = await resolveReadingRow(req, pairCandidate, body?.pairClaimToken ?? "");
+    let pairRow = pairRes.row;
+    if (!pairRow && row.pair_id === pairCandidate) {
+      const stored = await query<PalmReadingRow>(
+        `SELECT user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount
+         FROM palm_readings WHERE reading_id = $1 AND user_id IS NULL`,
+        [pairCandidate],
+      ).catch(() => []);
+      pairRow = stored[0] ?? null;
+    }
     if (pairRow && handSideOfRow(pairRow) && handSideOfRow(pairRow) !== handSideOfRow(row)) {
       pairId = pairRow.reading_id;
       pairUnlocked = pairRow.unlocked === true;

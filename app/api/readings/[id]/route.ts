@@ -12,7 +12,7 @@ import {
   toReadingResponse,
 } from "@/lib/db";
 
-const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount`;
+const ROW_COLS = `user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount`;
 
 /** The other palm of this one reading (Adam, 2026-12-01:
  *  one reading for both palms). The pair must be named
@@ -29,7 +29,7 @@ async function resolvePair(
 ): Promise<{ unlocked: boolean; basic: boolean; pairId: string } | null> {
   const side = handSideOfRow(row);
   if (!side) return null;
-  const pairId = req.nextUrl.searchParams.get("pair") ?? "";
+  const pairId = req.nextUrl.searchParams.get("pair") || row.pair_id || "";
   if (!pairId || pairId === row.reading_id) return null;
   const flags = (r: PalmReadingRow) => ({ unlocked: r.unlocked === true, basic: r.basic === true, pairId: r.reading_id });
   if (userId) {
@@ -42,11 +42,17 @@ async function resolvePair(
     return flags(pair);
   }
   const pairClaim = req.nextUrl.searchParams.get("pairClaim") ?? "";
-  if (!pairClaim) return null;
-  const guest = await query<PalmReadingRow>(
-    `SELECT ${ROW_COLS} FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
-    [pairId, hashClaimToken(pairClaim)],
-  );
+  const guest = pairClaim
+    ? await query<PalmReadingRow>(
+        `SELECT ${ROW_COLS} FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
+        [pairId, hashClaimToken(pairClaim)],
+      )
+    : row.pair_id === pairId
+      ? await query<PalmReadingRow>(
+          `SELECT ${ROW_COLS} FROM palm_readings WHERE reading_id = $1 AND user_id IS NULL`,
+          [pairId],
+        )
+      : [];
   const pair = guest[0];
   if (!pair || handSideOfRow(pair) === side || !handSideOfRow(pair)) return null;
   return flags(pair);
@@ -173,7 +179,7 @@ export async function PATCH(
   let row: PalmReadingRow | null = null;
   if (user) {
     const owned = await query<PalmReadingRow>(
-      `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+      `SELECT user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount
        FROM palm_readings WHERE user_id = $1 AND reading_id = $2`,
       [user.id, params.id],
     );
@@ -183,7 +189,7 @@ export async function PATCH(
     const claim = typeof body?.claimToken === "string" ? body.claimToken : "";
     if (claim) {
       const guest = await query<PalmReadingRow>(
-        `SELECT user_id, reading_id, claim_token_hash, created_at, data, unlocked, unlocked_at, basic, gift_discount
+        `SELECT user_id, reading_id, claim_token_hash, created_at, data, hand_side, pair_id, share_data, unlocked, unlocked_at, basic, gift_discount
          FROM palm_readings WHERE reading_id = $1 AND claim_token_hash = $2 AND user_id IS NULL`,
         [params.id, hashClaimToken(claim)],
       );
@@ -191,6 +197,12 @@ export async function PATCH(
     }
   }
   if (!row) return NextResponse.json({ error: "reading not found" }, { status: 404 });
+  if (!row.data) {
+    /* Local-scan reading: close-up/detail facts live on the
+       device. The server validates ownership and leaves the
+       entitlement record untouched. */
+    return NextResponse.json({ ok: true, id: params.id, unlocked: row.unlocked === true, localOnly: true });
+  }
 
   let data: Record<string, unknown>;
   try {

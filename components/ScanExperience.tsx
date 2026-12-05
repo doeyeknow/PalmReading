@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { analyzePalm } from "../lib/palm/analysis";
 import { analyzeBackHand, analyzeFingerCloseup, applyPalmCloseup, mergeExtraPhotos } from "../lib/palm/extra";
 import { fetchMe, saveReading } from "../lib/palm/api";
-import type { HandSide, PalmAnalysis, PhotoGapAnswers, ServerReading } from "../lib/palm/types";
+import type { HandSide, PalmScanInputs, PhotoGapAnswers, ServerReading } from "../lib/palm/types";
 import { clearWizard, loadWizard, saveWizard } from "../lib/palm/wizardStore";
 import { saveReadingPhoto } from "../lib/palm/readingPhotoStore";
-import { previewFromAnalysis } from "../lib/palm/types";
+import { previewFromInputs } from "../lib/palm/reportGen";
 import { PalmDiagram } from "./PalmChart";
 import LiveCapture from "./LiveCapture";
 import PhotoGapQuestions from "./PhotoGapQuestions";
@@ -84,7 +84,7 @@ export default function ScanExperience({ initialSide, pairId }: { initialSide?: 
   });
   const [serverReading, setServerReading] = useState<ServerReading | null>(null);
   const [previewOnly, setPreviewOnly] = useState(false);
-  const [analysis, setAnalysis] = useState<PalmAnalysis | null>(null);
+  const [analysis, setAnalysis] = useState<PalmScanInputs | null>(null);
   const [gapAnswers, setGapAnswers] = useState<PhotoGapAnswers | null>(null);
   /* The three photo-gap questions come BEFORE the scan images
      (Adam, 2026-11-30); a restored mid-sitting wizard skips
@@ -238,7 +238,7 @@ export default function ScanExperience({ initialSide, pairId }: { initialSide?: 
          unresolvable" (or absent), and the front reading stands. */
       const back = backPhoto
         ? await analyzeBackHand(backPhoto, base.fingerProfiles).catch(() => null) ??
-          { thumbSegments: null, backFingerNote: null }
+          { thumbSegments: null, backFingerAgrees: false }
         : null;
       /* The close-ups (Adam, 2026-11-08): fingertip patterns are
          read from the fingertip close-up where it resolves them;
@@ -276,38 +276,23 @@ export default function ScanExperience({ initialSide, pairId }: { initialSide?: 
     }
   }
 
-  async function saveAndOpen(a: PalmAnalysis) {
+  async function saveAndOpen(a: PalmScanInputs) {
     setErr("");
     try {
-      const me = await fetchMe();
-      if (me && me.configured === false) {
-        /* On-device preview-only mode: no server, so no full report.
-           Preview (hand type + top findings) is shown on its own
-           preview phase, with a "paywall not configured yet" lock
-           panel — never inline with the animation. */
-        clearSaved();
-        setPreviewOnly(true);
-        setServerReading({ id: `preview-${Date.now()}`, createdAt: Date.now(), unlocked: false, preview: previewFromAnalysis(a) });
-        setPhase("preview");
-        return;
-      }
       const saved = await saveReading(a, pairId);
       /* Keep this device's copy of the palm photo for the
          report's photo view (on-device only, never uploaded). */
       if (frontPhotoRef.current) await saveReadingPhoto(saved.id, frontPhotoRef.current);
-      /* DISCARD the local full copy: from here on, render only from
-         the server response. played=1 tells the reading page the
-         detected animation already ran its course here, so it opens
-         the tabs at once instead of playing the animation twice. */
+      /* Scan facts stay on this device in IndexedDB. The
+         reading page verifies the signed entitlement
+         certificate locally before generating any basic/full
+         report text. played=1 tells the reading page the
+         detected animation already ran its course here. */
       clearSaved();
       window.location.href = `/reading?id=${encodeURIComponent(saved.id)}&played=1`;
     } catch {
-      /* Server unreachable: fall back to preview-only, never to a full
-         report rendered from the local copy. */
-      clearSaved();
-      setPreviewOnly(true);
-      setServerReading({ id: `preview-${Date.now()}`, createdAt: Date.now(), unlocked: false, preview: previewFromAnalysis(a) });
-      setPhase("preview");
+      setErr("This scan could not be saved on this device. Please try again.");
+      setPhase("error");
     }
   }
 

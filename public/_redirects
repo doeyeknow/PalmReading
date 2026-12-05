@@ -1,0 +1,5 @@
+/reading/* /reading/__pages__/ 200
+/v/* /v/__pages__/ 200
+/gift/* /gift/__pages__/ 200
+/r/:slug /?ref=:slug 302
+/download/android /download/palm-reading.apk 200

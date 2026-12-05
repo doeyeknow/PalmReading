@@ -1,4 +1,7 @@
-import type { PalmAnalysis, PhotoGapAnswers, RidgePattern, ServerReading } from "./types";
+import type { PalmAnalysis, PalmScanInputs, PhotoGapAnswers, RidgePattern, ServerReading } from "./types";
+import { generateBasicReport, generateFullReport, inputsFromLegacyAnalysis, previewFromInputs } from "./reportGen";
+import { listLocalReadings, loadLocalReading, saveLocalReading, updateLocalInputs } from "./localStore";
+import { loadEntitlementCert, storeEntitlementCert, verifyEntitlementCert } from "./entitlementCert";
 
 export interface MeResponse {
   configured: boolean;
@@ -92,21 +95,46 @@ export function getLastReading(): string | null {
   try { return localStorage.getItem("palm-last-reading"); } catch { return null; }
 }
 
-export async function saveReading(analysis: PalmAnalysis, pairId?: string | null): Promise<ServerReading> {
+export async function saveReading(inputs: PalmScanInputs, pairId?: string | null): Promise<ServerReading> {
   const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `palm-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
-  const res = await jsonFetch<{ ok: boolean; id: string; unlocked: boolean; claimToken?: string }>(
-    "/api/readings",
-    { method: "POST", body: JSON.stringify({ id, createdAt: Date.now(), data: analysis }) }
-  );
-  if (res.claimToken) setClaim(res.id, res.claimToken);
-  setLastReading(res.id);
+  const createdAt = Date.now();
+  await saveLocalReading({ id, createdAt, inputs });
+  setLastReading(id);
   const hands = getHands();
-  hands[analysis.handSide] = res.id;
+  hands[inputs.handSide] = id;
   setHands(hands);
-  if (pairId && pairId !== res.id) setPairLink(res.id, pairId);
-  /* Re-read from the server: the server response is the only source of
-     truth for unlock state. The local full copy is discarded by callers. */
-  return fetchReading(res.id);
+  if (pairId && pairId !== id) setPairLink(id, pairId);
+  const pair = pairId && pairId !== id ? { pairId, pairClaim: getClaim(pairId) } : null;
+  try {
+    const res = await jsonFetch<{ ok: boolean; id: string; unlocked: boolean; basic?: boolean; claimToken?: string; pairId?: string }>(
+      "/api/readings",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          id,
+          createdAt,
+          handSide: inputs.handSide,
+          ...(pair ? { pairId: pair.pairId, ...(pair.pairClaim ? { pairClaimToken: pair.pairClaim } : {}) } : {}),
+        }),
+      },
+    );
+    if (res.claimToken) setClaim(res.id, res.claimToken);
+    if (res.pairId) setPairLink(id, res.pairId);
+  } catch {
+    /* Local scan is kept; entitlement registration can be
+       retried by checkout. Report generation stays locked
+       until a valid certificate is verified. */
+  }
+  return {
+    id,
+    createdAt,
+    unlocked: false,
+    basic: false,
+    preview: previewFromInputs(inputs),
+    localInputs: inputs,
+    localOnly: true,
+    ...(pairId ? { pairId } : {}),
+  };
 }
 
 /** The other palm of this one reading — only an explicit
@@ -118,7 +146,7 @@ export function pairFor(id: string): { pairId: string; pairClaim: string | null 
   return other && other !== id ? { pairId: other, pairClaim: getClaim(other) } : null;
 }
 
-export async function fetchReading(id: string): Promise<ServerReading> {
+async function fetchEntitlementCert(id: string): Promise<"basic" | "full" | null> {
   const claim = getClaim(id);
   const pair = pairFor(id);
   const params = new URLSearchParams();
@@ -128,14 +156,71 @@ export async function fetchReading(id: string): Promise<ServerReading> {
     if (pair.pairClaim) params.set("pairClaim", pair.pairClaim);
   }
   const q = params.toString() ? `?${params.toString()}` : "";
-  const res = await jsonFetch<ServerReading>(`/api/readings/${id}${q}`);
-  /* Fail closed: a response without an explicit unlocked flag is locked. */
-  if (typeof res.unlocked !== "boolean") return { ...res, unlocked: false, basic: false, data: undefined, basicData: undefined };
-  if (!res.unlocked) {
-    /* Basic data rides along ONLY when the server says basic. */
-    return { ...res, data: undefined, basicData: res.basic === true ? res.basicData : undefined };
+  try {
+    const res = await jsonFetch<{ cert?: string; pairId?: string }>(`/api/readings/${encodeURIComponent(id)}/entitlement${q}`);
+    if (res.cert) {
+      const tier = await verifyEntitlementCert(res.cert, id);
+      if (tier) {
+        storeEntitlementCert(id, res.cert, res.pairId);
+        return tier;
+      }
+    }
+  } catch {
+    /* Fall through to a stored certificate, verified locally. */
   }
-  return res;
+  return verifyEntitlementCert(loadEntitlementCert(id), id);
+}
+
+export async function fetchReading(id: string): Promise<ServerReading> {
+  const local = await loadLocalReading(id);
+  const claim = getClaim(id);
+  const pair = pairFor(id);
+  const params = new URLSearchParams();
+  if (claim) params.set("claim", claim);
+  if (pair) {
+    params.set("pair", pair.pairId);
+    if (pair.pairClaim) params.set("pairClaim", pair.pairClaim);
+  }
+  const q = params.toString() ? `?${params.toString()}` : "";
+  let server: ServerReading | null = null;
+  try {
+    server = await jsonFetch<ServerReading>(`/api/readings/${encodeURIComponent(id)}${q}`);
+  } catch (e) {
+    if (!local) throw e;
+  }
+  let inputs = local?.inputs ?? null;
+  if (!inputs && server?.data) {
+    inputs = inputsFromLegacyAnalysis(server.data as PalmAnalysis);
+    await saveLocalReading({ id, createdAt: server.createdAt || Date.now(), inputs }).catch(() => {});
+  }
+  const certTier = await fetchEntitlementCert(id);
+  const pairId = server?.pairId || pair?.pairId;
+  if (inputs) {
+    const base: ServerReading = {
+      id,
+      createdAt: local?.createdAt || server?.createdAt || Date.now(),
+      unlocked: certTier === "full",
+      basic: certTier === "basic" || certTier === "full",
+      giftDiscount: server?.giftDiscount === true,
+      preview: previewFromInputs(inputs),
+      localInputs: inputs,
+      localOnly: true,
+      ...(pairId ? { pairId } : {}),
+    };
+    if (certTier === "full") base.data = generateFullReport(inputs);
+    else if (certTier === "basic") base.basicData = generateBasicReport(inputs);
+    return base;
+  }
+  if (!server) throw new Error("reading not found");
+  /* Legacy server-only reading: without a valid certificate,
+     expose preview only even if a legacy payload arrived. */
+  return {
+    ...server,
+    unlocked: certTier === "full",
+    basic: certTier === "basic" || certTier === "full",
+    data: undefined,
+    basicData: undefined,
+  };
 }
 
 export interface MyReadingSummary {
@@ -147,12 +232,37 @@ export interface MyReadingSummary {
 }
 
 export async function fetchMyReadings(): Promise<MyReadingSummary[]> {
-  try {
-    const res = await jsonFetch<{ readings: MyReadingSummary[] }>("/api/readings");
-    return res.readings || [];
-  } catch {
-    return [];
+  const locals = await listLocalReadings();
+  const byId = new Map<string, MyReadingSummary>();
+  for (const rec of locals) {
+    const tier = await verifyEntitlementCert(loadEntitlementCert(rec.id), rec.id);
+    byId.set(rec.id, {
+      id: rec.id,
+      createdAt: rec.createdAt,
+      unlocked: tier === "full",
+      basic: tier === "basic" || tier === "full",
+      preview: previewFromInputs(rec.inputs),
+    });
   }
+  try {
+    const res = await jsonFetch<{ readings: Array<MyReadingSummary & { localOnly?: boolean; handSide?: string | null }> }>("/api/readings");
+    for (const r of res.readings || []) {
+      const local = byId.get(r.id);
+      if (local) {
+        byId.set(r.id, {
+          ...local,
+          unlocked: local.unlocked || r.unlocked === true,
+          basic: local.basic || r.basic === true,
+        });
+      } else if (!r.localOnly && r.preview?.element) {
+        byId.set(r.id, r);
+      }
+    }
+  } catch {
+    /* Local readings still list, locked unless a stored
+       certificate verifies. */
+  }
+  return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function claimReading(readingId: string): Promise<boolean> {
@@ -247,16 +357,24 @@ export async function submitPromoCode(readingId: string, code: string): Promise<
   }
 }
 
-/** Mint this reading's full-video share link (Adam,
- *  2026-12-03): the server confirms ownership and the
- *  full unlock, then returns the tokened /v URL that
- *  plays the full video. Null when it cannot be minted. */
-export async function fetchFullVideoShareUrl(readingId: string): Promise<string | null> {
+/** Explicit share only: upload this device's scan-fact
+ *  snapshot so the public video page can play. Nothing is
+ *  uploaded by saving or opening a reading. Full-video links
+ *  additionally require the server to confirm full entitlement
+ *  and mint the token. */
+export async function uploadShareSnapshot(readingId: string, full: boolean): Promise<string | null> {
+  const local = await loadLocalReading(readingId);
   const claim = getClaim(readingId);
+  const pair = pairFor(readingId);
   try {
     const res = await jsonFetch<{ url?: string }>(`/api/readings/${encodeURIComponent(readingId)}/video-share`, {
       method: "POST",
-      body: JSON.stringify(claim ? { claimToken: claim } : {}),
+      body: JSON.stringify({
+        full,
+        ...(claim ? { claimToken: claim } : {}),
+        ...(pair ? { pairId: pair.pairId, ...(pair.pairClaim ? { pairClaimToken: pair.pairClaim } : {}) } : {}),
+        ...(local ? { inputs: local.inputs } : {}),
+      }),
     });
     return typeof res.url === "string" && res.url ? res.url : null;
   } catch {
@@ -264,10 +382,25 @@ export async function fetchFullVideoShareUrl(readingId: string): Promise<string 
   }
 }
 
-export async function verifyCheckout(sessionId: string): Promise<{ unlocked: boolean; basic: boolean }> {
+export async function fetchFullVideoShareUrl(readingId: string): Promise<string | null> {
+  return uploadShareSnapshot(readingId, true);
+}
+
+export async function verifyCheckout(sessionId: string, readingId?: string): Promise<{ unlocked: boolean; basic: boolean }> {
   try {
-    const res = await jsonFetch<{ unlocked: boolean; basic?: boolean }>(`/api/checkout/verify?session_id=${encodeURIComponent(sessionId)}`);
-    return { unlocked: res.unlocked === true, basic: res.basic === true };
+    const params = new URLSearchParams({ session_id: sessionId });
+    if (readingId) {
+      params.set("reading", readingId);
+      const pair = pairFor(readingId);
+      if (pair) params.set("pair", pair.pairId);
+    }
+    const res = await jsonFetch<{ unlocked: boolean; basic?: boolean; cert?: string; readingId?: string }>(`/api/checkout/verify?${params.toString()}`);
+    if (res.cert && res.readingId) {
+      const tier = await verifyEntitlementCert(res.cert, res.readingId);
+      if (tier) storeEntitlementCert(res.readingId, res.cert);
+      return { unlocked: tier === "full", basic: tier === "basic" || tier === "full" };
+    }
+    return { unlocked: false, basic: false };
   } catch {
     return { unlocked: false, basic: false }; /* Fail closed. */
   }
@@ -408,31 +541,64 @@ export async function fetchMyGifts(): Promise<Array<{ token: string; claimed: bo
   }
 }
 
-/** Merge finger close-up analysis into a stored reading. The server
- *  merges only the allowed fields (ridge patterns, close-up flags,
- *  confirmation note) and never accepts unlock state or prices from
- *  the client. `fingersFront: []` means "provided but unassigned":
- *  the flag is recorded without changing any pattern. */
+/** Merge finger close-up facts into this device's scan inputs.
+ *  Legacy server readings without a local copy fall back to the
+ *  server PATCH merge. No report text is generated here. */
 export async function patchCloseups(
   readingId: string,
-  payload: { fingersFront?: RidgePattern[]; fingersBack?: boolean; backCloseupNote?: string },
+  payload: { fingersFront?: RidgePattern[]; fingersBack?: boolean; backCloseupAgrees?: boolean },
 ): Promise<{ ok: boolean }> {
+  const updated = await updateLocalInputs(readingId, (inputs) => {
+    inputs.photos = {
+      front: true,
+      back: !!inputs.photos?.back,
+      fingersFront: payload.fingersFront !== undefined ? true : !!inputs.photos?.fingersFront,
+      fingersBack: payload.fingersBack ? true : !!inputs.photos?.fingersBack,
+      ...(inputs.photos?.palmClose ? { palmClose: true } : {}),
+    };
+    if (payload.fingersFront) {
+      let replaced = 0;
+      for (const entry of payload.fingersFront) {
+        if (!entry.resolvable || !entry.pattern) continue;
+        const idx = inputs.ridgePatterns.findIndex((r) => r.finger === entry.finger);
+        const next = { ...entry, source: "close-up" as const };
+        if (idx >= 0) inputs.ridgePatterns[idx] = next;
+        else inputs.ridgePatterns.push(next);
+        replaced++;
+      }
+      if (replaced > 0) {
+        for (const r of inputs.ridgePatterns) if (!r.source) r.source = "whole-hand";
+        inputs.ridgeSource = inputs.ridgePatterns.every((r) => r.source === "close-up") ? "close-up" : "mixed";
+        const resolved = inputs.ridgePatterns.filter((r) => r.resolvable);
+        const seed = inputs.findingSeeds.find((f) => f.key === "ridges");
+        if (seed) seed.confidence = resolved.length ? Math.round(resolved.reduce((sum, r) => sum + (r.confidence || 0), 0) / resolved.length) : null;
+      }
+    }
+    if (payload.backCloseupAgrees) inputs.backCloseupAgrees = true;
+    return inputs;
+  }).catch(() => false);
+  if (updated) return { ok: true };
   const claim = getClaim(readingId);
+  const legacy = { ...payload, ...(payload.backCloseupAgrees ? { backCloseupNote: "Back close-up agrees with the front reading." } : {}) };
   return jsonFetch<{ ok: boolean }>(`/api/readings/${encodeURIComponent(readingId)}`, {
     method: "PATCH",
-    body: JSON.stringify(claim ? { ...payload, claimToken: claim } : payload),
+    body: JSON.stringify(claim ? { ...legacy, claimToken: claim } : legacy),
   });
 }
 
-/** Save self-reported photo-gap answers into a stored reading. Only
- *  answered (non-null) fields are sent; the server merges strict
- *  enum values and never accepts unlock state or prices from the
- *  client. The reading page re-renders the derived sentences from
- *  the updated stored analysis. */
+/** Save self-reported photo-gap answers into this device's
+ *  scan inputs. Legacy server readings fall back to PATCH. */
 export async function patchDetails(
   readingId: string,
   answers: PhotoGapAnswers,
 ): Promise<{ ok: boolean }> {
+  const updated = await updateLocalInputs(readingId, (inputs) => {
+    if (answers.dominantHand) inputs.dominantHand = answers.dominantHand;
+    if (answers.thumbFlexibility) inputs.thumbFlexibility = answers.thumbFlexibility;
+    if (answers.palmFirmness) inputs.palmFirmness = answers.palmFirmness;
+    return inputs;
+  }).catch(() => false);
+  if (updated) return { ok: true };
   const claim = getClaim(readingId);
   const payload: Record<string, string> = {};
   if (answers.dominantHand) payload.dominantHand = answers.dominantHand;

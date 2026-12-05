@@ -1,11 +1,24 @@
+"use client";
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import ScanExperience from "../../components/ScanExperience";
 
-export default function ScanPage({ searchParams }: { searchParams?: { side?: string; pair?: string } }) {
-  const side = searchParams?.side === "left" ? "left" : "right";
-  const pairId = typeof searchParams?.pair === "string" && searchParams.pair ? searchParams.pair : null;
+function ScanInner() {
+  const params = useSearchParams();
+  const side = params.get("side") === "left" ? "left" : "right";
+  const pair = params.get("pair");
+  const pairId = pair ? pair : null;
   return (
     <section className="block scan-page" id="scan">
-      <ScanExperience initialSide={side} pairId={pairId} />
+      <ScanExperience key={`${side}:${pairId ?? ""}`} initialSide={side} pairId={pairId} />
     </section>
+  );
+}
+
+export default function ScanPage() {
+  return (
+    <Suspense fallback={<p className="scan-status">Opening the scan…</p>}>
+      <ScanInner />
+    </Suspense>
   );
 }
