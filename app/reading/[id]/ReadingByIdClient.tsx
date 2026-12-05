@@ -2,6 +2,7 @@
 import { Suspense } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import ReadingView from "../../../components/ReadingView";
+import { getLastReading } from "../../../lib/palm/api";
 import { queryParam, routeSegment } from "../../../lib/palm/pathSegment";
 
 // Per-reading route used by the Stripe Checkout return URLs
@@ -11,7 +12,7 @@ import { queryParam, routeSegment } from "../../../lib/palm/pathSegment";
 function ReadingByIdInner() {
   const params = useParams();
   const query = useSearchParams();
-  const id = routeSegment("reading", params.id) || null;
+  const id = routeSegment("reading", params.id) || queryParam("id", query.get("id")) || (typeof window !== "undefined" ? getLastReading() : null);
   const sessionId = queryParam("session_id", query.get("session_id"));
   return (
     <section className="block" aria-label="Your reading">
