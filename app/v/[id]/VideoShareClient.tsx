@@ -3,7 +3,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import VideoShare from "../../../components/VideoShare";
 import type { ServerReading } from "@/lib/palm/types";
-import { routeSegment } from "../../../lib/palm/pathSegment";
+import { queryParam, routeSegment } from "../../../lib/palm/pathSegment";
 
 /** Static share page (free-hosting target, Adam 2026-12-04):
  *  no server rendering — the browser fetches the share
@@ -14,7 +14,7 @@ function VideoShareInner() {
   const params = useParams();
   const query = useSearchParams();
   const id = routeSegment("v", params.id);
-  const token = query.get("s") || "";
+  const token = queryParam("s", query.get("s")) || "";
   const [reading, setReading] = useState<ServerReading | null>(null);
   const [missing, setMissing] = useState(false);
   useEffect(() => {

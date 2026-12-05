@@ -14,6 +14,17 @@ export function pathSegmentAfter(prefix: string): string {
   return seg === PAGES_PLACEHOLDER_SEGMENT ? "" : seg;
 }
 
+/** Query values on static Pages hosting: Next's useSearchParams
+ *  stays empty for prerendered pages, so read the browser URL
+ *  first and fall back to the Next params value. */
+export function queryParam(name: string, fallback?: string | null): string | null {
+  if (typeof window !== "undefined") {
+    const v = new URLSearchParams(window.location.search).get(name);
+    if (v !== null) return v;
+  }
+  return fallback ?? null;
+}
+
 export function routeSegment(prefix: string, param: string | string[] | undefined): string {
   const fromPath = pathSegmentAfter(prefix);
   if (fromPath) return fromPath;

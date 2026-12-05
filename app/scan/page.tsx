@@ -2,11 +2,12 @@
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import ScanExperience from "../../components/ScanExperience";
+import { queryParam } from "../../lib/palm/pathSegment";
 
 function ScanInner() {
   const params = useSearchParams();
-  const side = params.get("side") === "left" ? "left" : "right";
-  const pair = params.get("pair");
+  const side = queryParam("side", params.get("side")) === "left" ? "left" : "right";
+  const pair = queryParam("pair", params.get("pair"));
   const pairId = pair ? pair : null;
   return (
     <section className="block scan-page" id="scan">
