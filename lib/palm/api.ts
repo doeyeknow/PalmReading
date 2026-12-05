@@ -2,6 +2,7 @@ import type { PalmAnalysis, PalmScanInputs, PhotoGapAnswers, RidgePattern, Serve
 import { generateBasicReport, generateFullReport, inputsFromLegacyAnalysis, previewFromInputs } from "./reportGen";
 import { listLocalReadings, loadLocalReading, saveLocalReading, updateLocalInputs } from "./localStore";
 import { loadEntitlementCert, storeEntitlementCert, verifyEntitlementCert } from "./entitlementCert";
+import { REFMARK_KEY, readPngText } from "./refmark";
 
 export interface MeResponse {
   configured: boolean;
@@ -386,6 +387,99 @@ export async function fetchFullVideoShareUrl(readingId: string): Promise<string 
   return uploadShareSnapshot(readingId, true);
 }
 
+export interface ShareGateStatus {
+  exists: boolean;
+  shared: boolean;
+  verified: boolean;
+  satisfied: boolean;
+  entitled: boolean;
+  shareId: string | null;
+  sharePath?: string;
+  verificationMethod?: string | null;
+  verificationSource?: string | null;
+}
+
+function shareGateAuthBody(readingId: string): Record<string, unknown> {
+  const claim = getClaim(readingId);
+  const pair = pairFor(readingId);
+  return {
+    readingId,
+    ...(claim ? { claimToken: claim } : {}),
+    ...(pair ? { pairId: pair.pairId, ...(pair.pairClaim ? { pairClaimToken: pair.pairClaim } : {}) } : {}),
+  };
+}
+
+export async function startShareGate(readingId: string): Promise<ShareGateStatus | null> {
+  const local = await loadLocalReading(readingId).catch(() => null);
+  const preview = local ? previewFromInputs(local.inputs) : null;
+  try {
+    return await jsonFetch<ShareGateStatus>("/api/share-gate/start", {
+      method: "POST",
+      body: JSON.stringify({
+        ...shareGateAuthBody(readingId),
+        preview: preview
+          ? {
+              title: `I have ${/^[aeiou]/i.test(preview.element) ? "an" : "a"} ${preview.element} hand`,
+              summary: preview.summary,
+              bullets: preview.topFindings.map((f) => f.title),
+              imagePath: "/logo.webp",
+              ctaLabel: "Scan your palm free",
+            }
+          : undefined,
+      }),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function completeShareGate(
+  readingId: string,
+  shareId: string,
+  target: string,
+  method: "share_sheet" | "intent_opened",
+): Promise<ShareGateStatus | null> {
+  try {
+    return await jsonFetch<ShareGateStatus>("/api/share-gate/complete", {
+      method: "POST",
+      body: JSON.stringify({ ...shareGateAuthBody(readingId), shareId, target, method }),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchShareGateStatus(readingId: string): Promise<ShareGateStatus | null> {
+  try {
+    return await jsonFetch<ShareGateStatus>("/api/share-gate/status", {
+      method: "POST",
+      body: JSON.stringify(shareGateAuthBody(readingId)),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export interface AffiliateMedia {
+  ok: boolean;
+  app: string;
+  code: string;
+  slug: string | null;
+  priceCents: number;
+  link: string;
+  referralImage: { endpoint: string; pngTextKey: string; stores: string };
+  imageSpec: { width: number; height: number; format: string; referralInImage: string[]; filename: string };
+  templates: Array<{ id: string; name: string; headline: string; copy: string; shareText: string }>;
+}
+
+export async function fetchAffiliateMedia(): Promise<AffiliateMedia | null> {
+  try {
+    return await jsonFetch<AffiliateMedia>("/api/affiliates/media");
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyCheckout(sessionId: string, readingId?: string): Promise<{ unlocked: boolean; basic: boolean }> {
   try {
     const params = new URLSearchParams({ session_id: sessionId });
@@ -410,12 +504,43 @@ export async function verifyCheckout(sessionId: string, readingId?: string): Pro
 // Affiliates + gifts (restructure, 2026-11-05)
 // ---------------------------------------------------------------------------
 
-/** Capture a ?ref= referral: the server validates it, records the
- *  click, and sets the 30-day palm_ref cookie. Fire-and-forget. */
-export async function captureRef(ref: string): Promise<void> {
-  storeRef(ref);
+function stampRefmark(code: string): void {
   try {
-    await jsonFetch("/api/affiliates/click", { method: "POST", body: JSON.stringify({ ref }) });
+    void fetch("/api/refmark", {
+      cache: "reload",
+      credentials: "same-origin",
+      headers: { "x-refmark-code": code },
+    }).then((r) => r.arrayBuffer()).catch(() => undefined);
+  } catch { /* image layer is best-effort */ }
+}
+
+async function recoverRefmark(): Promise<string | null> {
+  try {
+    const res = await fetch("/api/refmark", { cache: "force-cache", credentials: "same-origin" });
+    if (!res.ok) return null;
+    const code = readPngText(new Uint8Array(await res.arrayBuffer()), REFMARK_KEY);
+    return code && /^[a-z0-9-]{3,32}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Capture a ?ref= referral: the server validates it, records the
+ *  click, sets the 30-day palm_ref cookie, and returns the
+ *  canonical code. The code is also kept in localStorage and in
+ *  the refmark image cache (PNG tEXt) as fallback layers. */
+export async function captureRef(ref: string): Promise<void> {
+  const clean = ref.trim().toLowerCase();
+  if (!clean) return;
+  storeRef(clean);
+  try {
+    const res = await jsonFetch<{ ok?: boolean; code?: string; priceCents?: number }>("/api/affiliates/click", {
+      method: "POST",
+      body: JSON.stringify({ code: clean, ref: clean }),
+    });
+    const code = typeof res.code === "string" && res.code ? res.code : clean;
+    storeRef(code);
+    stampRefmark(code);
   } catch { /* ignore */ }
 }
 
@@ -444,7 +569,15 @@ export async function syncRefStorage(): Promise<void> {
       storeRef(cookieRef);
     } else {
       const stored = getStoredRef();
-      if (stored) await captureRef(stored);
+      if (stored) {
+        await captureRef(stored);
+      } else {
+        const recovered = await recoverRefmark();
+        if (recovered) {
+          storeRef(recovered);
+          await captureRef(recovered);
+        }
+      }
     }
   } catch { /* ignore */ }
 }
@@ -462,15 +595,27 @@ export interface AffiliateMe {
 
 export async function fetchAffiliateMe(): Promise<AffiliateMe | null> {
   try {
-    return await jsonFetch<AffiliateMe>("/api/affiliates/me");
+    const raw = await jsonFetch<{
+      affiliate: ({ code: string; slug: string | null; price_cents?: number; priceCents?: number } & Record<string, unknown>) | null;
+      dashboard: AffiliateMe["dashboard"];
+    }>("/api/affiliates/me");
+    if (!raw.affiliate) return { affiliate: null, dashboard: null };
+    return {
+      affiliate: {
+        code: raw.affiliate.code,
+        slug: raw.affiliate.slug,
+        price_cents: raw.affiliate.price_cents ?? raw.affiliate.priceCents ?? 599,
+      },
+      dashboard: raw.dashboard ?? (raw.affiliate as unknown as AffiliateMe["dashboard"]),
+    };
   } catch {
     return null;
   }
 }
 
-export async function joinAffiliate(slug: string): Promise<{ ok?: boolean; error?: string }> {
+export async function joinAffiliate(slug: string, priceCents = 599): Promise<{ ok?: boolean; error?: string }> {
   try {
-    await jsonFetch("/api/affiliates/join", { method: "POST", body: JSON.stringify({ slug }) });
+    await jsonFetch("/api/affiliates/join", { method: "POST", body: JSON.stringify({ slug, priceCents, termsAgreed: true }) });
     return { ok: true };
   } catch (e) {
     const status = (e as { status?: number }).status;

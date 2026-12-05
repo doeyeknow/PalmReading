@@ -7,6 +7,7 @@ import {
   fetchGiftStatus,
   fetchPriceInfo,
   fetchReading,
+  fetchShareGateStatus,
   getGiftToken,
   patchDetails,
   startCheckout,
@@ -238,6 +239,35 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
   useEffect(() => {
     if (hasSharedPreview(reading?.id) || hasSharedPreview(other?.id)) setPreviewShared(true);
   }, [reading?.id, other?.id]);
+  useEffect(() => {
+    if (state !== "locked" || previewShared) return;
+    let alive = true;
+    const check = async () => {
+      const id = activeId || reading?.id || readingId;
+      if (!id) return;
+      const status = await fetchShareGateStatus(id);
+      if (!alive || !status) return;
+      if (status.satisfied) {
+        markPreviewShared(reading?.id);
+        markPreviewShared(other?.id);
+        setPreviewShared(true);
+        setShareMsg("Shared — your preview is open.");
+      } else {
+        setPreviewShared(false);
+      }
+    };
+    void check();
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    const timer = window.setInterval(() => void check(), 5000);
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [state, previewShared, activeId, reading?.id, other?.id, readingId]);
   useEffect(() => {
     const onScroll = () => setGuideOn(window.scrollY > 560);
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -635,7 +665,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
             </button>
           </div>
           {shareMsg && <p className={previewShared ? "note" : "scan-err"} role="status">{shareMsg}</p>}
-          <p className="soft">The preview opens after the share goes through. A promo code still opens the full reading without sharing.</p>
+          <p className="soft">The preview opens after the social app fetches or opens your shared link. A promo code still opens the full reading without sharing.</p>
           {promoBlock}
         </div>
         </Reveal>

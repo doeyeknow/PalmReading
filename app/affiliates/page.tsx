@@ -9,6 +9,7 @@ import {
   setAffiliatePrice,
   type AffiliateMe,
 } from "../../lib/palm/api";
+import AffiliateMedia from "../../components/AffiliateMedia";
 
 const BASE = "https://palm.eyeknow.app";
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -176,6 +177,8 @@ export default function AffiliatesPage() {
             <button type="button" className="btn" onClick={savePrice}>Save price</button>
             {priceMsg && <p className="soft">{priceMsg}</p>}
           </div>
+
+          <AffiliateMedia code={affiliate.code} slug={affiliate.slug} priceCents={price} />
 
           <div className="card">
             <h3>Earnings</h3>

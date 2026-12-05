@@ -1,4 +1,4 @@
-import { uploadShareSnapshot } from "./api";
+import { completeShareGate, fetchShareGateStatus, startShareGate, uploadShareSnapshot } from "./api";
 
 /* Share-gated preview (Adam, 2026-12-05): a locked reading's
  * free preview opens only after the reader shares the reading
@@ -61,7 +61,18 @@ function socialIntent(target: SocialTarget, url: string, title: string, text: st
 
 export interface ShareResult {
   ok: boolean;
+  pending?: boolean;
   message?: string;
+}
+
+async function waitForShareVerification(readingId: string, tries = 5): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    const status = await fetchShareGateStatus(readingId);
+    if (status?.satisfied) return true;
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+  const status = await fetchShareGateStatus(readingId);
+  return Boolean(status?.satisfied);
 }
 
 /** Create the share page and hand its URL only to the chosen
@@ -83,7 +94,19 @@ export async function shareReadingToSocial(
     }
   }
 
-  const sharePath = await uploadShareSnapshot(readingId, opts.full);
+  let shareId: string | null = null;
+  let sharePath: string | null = null;
+  if (opts.full) {
+    sharePath = await uploadShareSnapshot(readingId, true);
+  } else {
+    const gate = await startShareGate(readingId);
+    if (gate?.satisfied) {
+      try { win?.close(); } catch { /* already closed */ }
+      return { ok: true };
+    }
+    shareId = gate?.shareId ?? null;
+    sharePath = gate?.sharePath ?? null;
+  }
   if (!sharePath) {
     try { win?.close(); } catch { /* already closed */ }
     return { ok: false, message: "Could not make the share page — try again." };
@@ -102,7 +125,14 @@ export async function shareReadingToSocial(
     }
     try {
       await navigator.share({ title, text, url });
-      return { ok: true };
+      if (opts.full) return { ok: true };
+      if (shareId) await completeShareGate(readingId, shareId, opts.target, "share_sheet");
+      if (await waitForShareVerification(readingId)) return { ok: true };
+      return {
+        ok: false,
+        pending: true,
+        message: "Shared — open the link from your post once so we can verify it came from the social app. Your preview opens as soon as that check lands.",
+      };
     } catch (e) {
       const name = (e as { name?: string })?.name;
       return {
@@ -116,17 +146,26 @@ export async function shareReadingToSocial(
 
   const intent = socialIntent(opts.target, url, title, text);
   if (!intent) return { ok: false, message: "That share target isn't available here." };
+  let opened: Window | null = null;
   if (win) {
     try {
       win.opener = null;
       win.location.href = intent;
-      return { ok: true };
+      opened = win;
     } catch {
       /* fall through to a direct open */
     }
   }
-  const opened = window.open(intent, "_blank", "noopener,noreferrer,width=640,height=560");
-  return opened
-    ? { ok: true }
-    : { ok: false, message: "The share window was blocked — allow pop-ups for this site and try again." };
+  if (!opened) opened = window.open(intent, "_blank", "noopener,noreferrer,width=640,height=560");
+  if (!opened) {
+    return { ok: false, message: "The share window was blocked — allow pop-ups for this site and try again." };
+  }
+  if (opts.full) return { ok: true };
+  if (shareId) await completeShareGate(readingId, shareId, opts.target, "intent_opened");
+  if (await waitForShareVerification(readingId)) return { ok: true };
+  return {
+    ok: false,
+    pending: true,
+    message: "Post it, then come back here — your preview opens when the social app fetches or opens the link.",
+  };
 }
