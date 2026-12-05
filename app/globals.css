@@ -212,6 +212,9 @@ a{color:var(--accent)}
 .lock-panel{border:2px solid var(--gold);border-radius:16px;padding:26px;background:var(--paper-2);box-shadow:var(--shadow);margin:20px 0}
 .lock-panel h3{font-size:30px;margin-bottom:10px}
 .lock-panel ul{margin:12px 0;padding-left:20px}
+.share-gate{margin:20px 0;border:2px solid var(--gold)}
+.share-gate h3{font-size:30px;margin-bottom:10px}
+.share-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
 /* Report reveal ladder: sections fade in as the animation at the
    top of the report detects each part of the hand. */
 .reveal-block{opacity:0;transform:translateY(14px);pointer-events:none;transition:opacity .8s ease,transform .8s ease}

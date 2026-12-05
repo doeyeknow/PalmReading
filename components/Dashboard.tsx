@@ -9,6 +9,7 @@ import {
   register,
   type MyReadingSummary,
 } from "../lib/palm/api";
+import { hasSharedPreview } from "../lib/palm/sharePreview";
 import { HandChart, elementGlyph } from "./PalmChart";
 
 type Row = { primary: MyReadingSummary; left?: MyReadingSummary; right?: MyReadingSummary };
@@ -26,7 +27,10 @@ function elementOf(r?: MyReadingSummary): string {
   return "earth";
 }
 function statusOf(r: MyReadingSummary): string {
-  return r.unlocked ? "Full" : r.basic ? "Basic" : "Preview";
+  return r.unlocked ? "Full" : r.basic ? "Basic" : hasSharedPreview(r.id) ? "Preview" : "Share to preview";
+}
+function previewVisible(r: MyReadingSummary): boolean {
+  return r.unlocked || r.basic || hasSharedPreview(r.id);
 }
 function buildRows(readings: MyReadingSummary[]): Row[] {
   const used = new Set<string>();
@@ -70,6 +74,15 @@ function HandSlot({ side, reading, pairId }: { side: "left" | "right"; reading?:
     );
   }
   const p = reading.preview;
+  if (!previewVisible(reading)) {
+    return (
+      <div className="dash-hand">
+        <p className="dash-hand-side">{side === "left" ? "Left hand" : "Right hand"}</p>
+        <div className="dash-missing">Share this reading to open its preview</div>
+        <p className="soft">{fmtDate(reading.createdAt)}</p>
+      </div>
+    );
+  }
   return (
     <div className={`dash-hand theme-${elementOf(reading)}`}>
       <p className="dash-hand-side">{side === "left" ? "Left hand" : "Right hand"}</p>
@@ -154,15 +167,18 @@ export default function Dashboard() {
       )}
       {state === "ready" && rows.map((row) => {
         const el = elementOf(row.primary);
-        const types = [row.left, row.right].filter(Boolean).map((r) => `${sideOf(r!) === "left" ? "Left" : "Right"} ${elementOf(r!)}`);
+        const rowPreviewVisible = [row.left, row.right].some((r) => r && previewVisible(r));
+        const types = rowPreviewVisible
+          ? [row.left, row.right].filter(Boolean).map((r) => `${sideOf(r!) === "left" ? "Left" : "Right"} ${elementOf(r!)}`)
+          : [];
         return (
-          <article key={row.primary.id} className={`dash-row theme-${el}`}>
+          <article key={row.primary.id} className={`dash-row${rowPreviewVisible ? ` theme-${el}` : ""}`}>
             <div className="dash-row-head">
               <div>
-                <p className="dash-row-title">{elementGlyph(row.primary.preview.element || el)} {row.primary.preview.handType || "Hand reading"}</p>
+                <p className="dash-row-title">{rowPreviewVisible ? <>{elementGlyph(row.primary.preview.element || el)} {row.primary.preview.handType || "Hand reading"}</> : "Hand reading"}</p>
                 <p className="soft">{fmtDate(row.primary.createdAt)}{types.length ? ` · ${types.join(" · ")}` : ""}</p>
               </div>
-              <span className="dash-badge">{row.left?.unlocked || row.right?.unlocked ? "Full" : row.left?.basic || row.right?.basic ? "Basic" : "Preview"}</span>
+              <span className="dash-badge">{row.left?.unlocked || row.right?.unlocked ? "Full" : row.left?.basic || row.right?.basic ? "Basic" : rowPreviewVisible ? "Preview" : "Share to preview"}</span>
             </div>
             <div className="dash-hands">
               <HandSlot side="left" reading={row.left} pairId={row.primary.id} />

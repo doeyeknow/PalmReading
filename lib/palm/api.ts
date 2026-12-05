@@ -373,7 +373,7 @@ export async function uploadShareSnapshot(readingId: string, full: boolean): Pro
         full,
         ...(claim ? { claimToken: claim } : {}),
         ...(pair ? { pairId: pair.pairId, ...(pair.pairClaim ? { pairClaimToken: pair.pairClaim } : {}) } : {}),
-        ...(local ? { inputs: local.inputs } : {}),
+        ...(local ? { preview: previewFromInputs(local.inputs), ...(full ? { inputs: local.inputs } : {}) } : {}),
       }),
     });
     return typeof res.url === "string" && res.url ? res.url : null;

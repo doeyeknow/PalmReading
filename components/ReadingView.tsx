@@ -15,6 +15,13 @@ import {
   type PriceInfo,
 } from "../lib/palm/api";
 import { buildSections, comparisonText } from "../lib/palm/reading";
+import {
+  canUseShareSheet,
+  hasSharedPreview,
+  markPreviewShared,
+  shareReadingToSocial,
+  type SocialTarget,
+} from "../lib/palm/sharePreview";
 import { loadReadingPhoto } from "../lib/palm/readingPhotoStore";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
 import PhotoGapQuestions from "./PhotoGapQuestions";
@@ -211,12 +218,26 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [showVideo, setShowVideo] = useState(false);
   const [chartMode, setChartMode] = useState<"illustration" | "photo">("illustration");
+  /* Share-gated preview (Adam, 2026-12-05): locked readings
+     open their free preview only after a social share. Paid,
+     basic, gift, and promo unlocks bypass the gate. */
+  const [previewShared, setPreviewShared] = useState(false);
+  const [shareSheetReady, setShareSheetReady] = useState(false);
+  const [sharingTarget, setSharingTarget] = useState<SocialTarget | "">("");
+  const [shareMsg, setShareMsg] = useState("");
+  useEffect(() => {
+    setShareSheetReady(canUseShareSheet());
+    setPreviewShared(hasSharedPreview(readingId) || hasSharedPreview(activeId));
+  }, [readingId, activeId]);
   useEffect(() => {
     let alive = true;
     const id = activeId || readingId;
     if (id) loadReadingPhoto(id).then((p) => { if (alive) setPhotoUrl(p); }).catch(() => {});
     return () => { alive = false; };
   }, [readingId, activeId]);
+  useEffect(() => {
+    if (hasSharedPreview(reading?.id) || hasSharedPreview(other?.id)) setPreviewShared(true);
+  }, [reading?.id, other?.id]);
   useEffect(() => {
     const onScroll = () => setGuideOn(window.scrollY > 560);
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -383,6 +404,32 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
     }
   }
 
+  async function sharePreview(target: SocialTarget) {
+    if (!reading) return;
+    const activeNow = other && activeId === other.id ? other : reading;
+    setSharingTarget(target);
+    setShareMsg("");
+    try {
+      const res = await shareReadingToSocial(activeNow.id, {
+        full: false,
+        element: activeNow.preview.element,
+        target,
+      });
+      if (res.ok) {
+        markPreviewShared(reading.id);
+        markPreviewShared(other?.id);
+        setPreviewShared(true);
+        setShareMsg("Shared — your preview is open.");
+      } else {
+        setShareMsg(res.message || "Sharing didn't finish — your preview stays closed.");
+      }
+    } catch {
+      setShareMsg("Sharing didn't finish — your preview stays closed.");
+    } finally {
+      setSharingTarget("");
+    }
+  }
+
   function download() {
     if (!reading) return;
     const text = [
@@ -430,6 +477,8 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
     "That is what your hand tells me.",
   ];
   const tier = tierOf(active);
+  const lockedPreviewGated = tier === "locked" && !previewShared;
+  const tracedLineCount = p.traceNorm ? Object.values(p.traceNorm).filter((segs) => segs.some((s) => s.length >= 2)).length : 0;
   const tabs: Array<[Tab, string, string]> = [
     ["overview", "Overview", "The hand & synthesis"],
     ["hand", "The Hand", "Shape, mounts, thumb, fingers"],
@@ -509,14 +558,23 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
         </div>
         <div className="reading-head">
           <p className="kicker">The Reading</p>
-          <p className="sub">{p.handSide} hand · {p.handType}</p>
-          <p className="verdict">{p.summary}</p>
-          <div style={{ marginTop: 14 }}><span className="el-badge">{elementGlyph(p.element)} {p.element} hand — the elemental type</span></div>
-          <div style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <ListenButton lines={listenLines} />
-            <button type="button" className="listen-btn" onClick={() => setShowVideo(true)}>🎬 Watch your reading video</button>
-          </div>
-          {showVideo && <ReadingVideo reading={active} photoUrl={photoUrl} onClose={() => setShowVideo(false)} />}
+          {lockedPreviewGated ? (
+            <>
+              <p className="sub">{p.handSide} hand · {tracedLineCount} traced line{tracedLineCount === 1 ? "" : "s"}</p>
+              <p className="verdict">Your lines are traced. Share your reading to open the preview.</p>
+            </>
+          ) : (
+            <>
+              <p className="sub">{p.handSide} hand · {p.handType}</p>
+              <p className="verdict">{p.summary}</p>
+              <div style={{ marginTop: 14 }}><span className="el-badge">{elementGlyph(p.element)} {p.element} hand — the elemental type</span></div>
+              <div style={{ marginTop: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <ListenButton lines={listenLines} />
+                <button type="button" className="listen-btn" onClick={() => setShowVideo(true)}>🎬 Watch your reading video</button>
+              </div>
+              {showVideo && <ReadingVideo reading={active} photoUrl={photoUrl} onClose={() => setShowVideo(false)} />}
+            </>
+          )}
           {other ? (
             <div className="chart-flip" role="group" aria-label="Hand" style={{ marginTop: 12 }}>
               {[reading, other].map((h) => (
@@ -525,7 +583,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
                 </button>
               ))}
             </div>
-          ) : (
+          ) : lockedPreviewGated ? null : (
             <p className="soft" style={{ marginTop: 12 }}>
               One reading covers both palms.{" "}
               <a href={`/scan?side=${String(p.handSide || "").toLowerCase() === "left" ? "right" : "left"}&pair=${encodeURIComponent(reading.id)}`}>Scan your other hand</a>{" "}
@@ -551,7 +609,39 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
       )}
       </Reveal>
 
-      {tier === "locked" && (
+      {lockedPreviewGated && (
+        <Reveal level={2}>
+        <div className="card share-gate" id="share-gate">
+          <h3>Share to see your preview</h3>
+          <p>Your reading page is ready, but its link stays hidden here. Share it to Facebook, TikTok, Instagram, or another social app and your preview opens — your traced lines, the brief findings, and what they hint at.</p>
+          <div className="share-grid">
+            <button type="button" className="btn primary" disabled={sharingTarget !== ""} onClick={() => void sharePreview("sheet")}>
+              {sharingTarget === "sheet" ? "Opening share…" : shareSheetReady ? "Share to social media" : "Share"}
+            </button>
+            <button type="button" className="btn" disabled={sharingTarget !== ""} onClick={() => void sharePreview("facebook")}>
+              {sharingTarget === "facebook" ? "Opening…" : "Facebook"}
+            </button>
+            <button type="button" className="btn" disabled={sharingTarget !== ""} onClick={() => void sharePreview("tiktok")}>
+              {sharingTarget === "tiktok" ? "Opening…" : "TikTok"}
+            </button>
+            <button type="button" className="btn" disabled={sharingTarget !== ""} onClick={() => void sharePreview("instagram")}>
+              {sharingTarget === "instagram" ? "Opening…" : "Instagram"}
+            </button>
+            <button type="button" className="btn" disabled={sharingTarget !== ""} onClick={() => void sharePreview("x")}>
+              {sharingTarget === "x" ? "Opening…" : "X"}
+            </button>
+            <button type="button" className="btn" disabled={sharingTarget !== ""} onClick={() => void sharePreview("whatsapp")}>
+              {sharingTarget === "whatsapp" ? "Opening…" : "WhatsApp"}
+            </button>
+          </div>
+          {shareMsg && <p className={previewShared ? "note" : "scan-err"} role="status">{shareMsg}</p>}
+          <p className="soft">The preview opens after the share goes through. A promo code still opens the full reading without sharing.</p>
+          {promoBlock}
+        </div>
+        </Reveal>
+      )}
+
+      {tier === "locked" && !lockedPreviewGated && (
         <>
         {/* Tabs render in the locked state too, eyeKnow-style: the
             preview content lives inside the tabs, and the unlock CTA

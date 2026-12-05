@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PhotoOverlayGeometry, ServerReading } from "../lib/palm/types";
-import { fetchFullVideoShareUrl, uploadShareSnapshot } from "../lib/palm/api";
+import { shareReadingToSocial } from "../lib/palm/sharePreview";
 import { generateBasicReport, generateFullReport } from "../lib/palm/reportGen";
 import { buildVideoScript, narrationSeconds, type VideoScene } from "../lib/palm/videoScript";
 import { LINE_COLORS, OUTLINE } from "./PalmChart";
@@ -1168,34 +1168,13 @@ export default function ReadingVideo({ reading, photoUrl, onClose }: {
      2026-12-03): its link carries the server-minted
      token that makes the page play the full video. */
   const shareVideo = async () => {
-    const sharePath = tier === "unlocked"
-      ? await fetchFullVideoShareUrl(reading.id)
-      : await uploadShareSnapshot(reading.id, false);
-    if (!sharePath) {
-      setNote("Could not make the share link — try again.");
-      return;
-    }
-    const url = sharePath.startsWith("http") ? sharePath : `${window.location.origin}${sharePath}`;
-    const article = /^[aeiou]/i.test(reading.preview.element) ? "an" : "a";
-    const title = `I have ${article} ${reading.preview.element} hand.`;
-    const text = tier === "unlocked"
-      ? "Watch my full palm reading video…"
-      : "See what's written in your palm…";
-    try {
-      if (navigator.share) {
-        await navigator.share({ title, text, url });
-        return;
-      }
-      throw new Error("no share sheet");
-    } catch {
-      try {
-        await navigator.clipboard.writeText(url);
-        setNote(tier === "unlocked"
-          ? "Full-video link copied — paste it anywhere to share your full video."
-          : "Link copied — paste it anywhere to share your video.");
-      } catch {
-        setNote(url);
-      }
+    const res = await shareReadingToSocial(reading.id, {
+      full: tier === "unlocked",
+      element: reading.preview.element,
+      target: "sheet",
+    });
+    if (!res.ok) {
+      setNote(res.message || "Sharing didn't finish — try again.");
     }
   };
 
