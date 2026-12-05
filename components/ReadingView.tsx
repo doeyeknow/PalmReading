@@ -680,7 +680,7 @@ export default function ReadingView({ readingId, sessionId }: { readingId: strin
                       setGapErr("");
                       try {
                         await patchDetails(readingId!, a);
-                        window.location.href = `/reading?id=${encodeURIComponent(readingId!)}`;
+                        window.location.href = `/reading/${encodeURIComponent(readingId!)}`;
                       } catch {
                         setGapErr("Those details could not be saved — the report is unchanged. Please try again.");
                       }

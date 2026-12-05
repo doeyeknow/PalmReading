@@ -289,7 +289,7 @@ export default function ScanExperience({ initialSide, pairId }: { initialSide?: 
          report text. played=1 tells the reading page the
          detected animation already ran its course here. */
       clearSaved();
-      window.location.href = `/reading?id=${encodeURIComponent(saved.id)}&played=1`;
+      window.location.href = `/reading/${encodeURIComponent(saved.id)}?played=1`;
     } catch {
       setErr("This scan could not be saved on this device. Please try again.");
       setPhase("error");

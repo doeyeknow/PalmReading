@@ -169,7 +169,7 @@ export default function Dashboard() {
               <HandSlot side="right" reading={row.right} pairId={row.primary.id} />
             </div>
             <div className="cam-actions">
-              <a className="btn primary" href={`/reading?id=${encodeURIComponent(row.primary.id)}`}>Open reading</a>
+              <a className="btn primary" href={`/reading/${encodeURIComponent(row.primary.id)}`}>Open reading</a>
             </div>
           </article>
         );

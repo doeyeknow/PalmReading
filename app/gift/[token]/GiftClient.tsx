@@ -46,7 +46,7 @@ export default function GiftClient() {
     const res = await attachGift(lastId, token);
     setApplying(false);
     if (res.ok) {
-      window.location.href = `/reading?id=${encodeURIComponent(lastId)}`;
+      window.location.href = `/reading/${encodeURIComponent(lastId)}`;
     } else {
       setMsg("That gift could not be applied — it may already have been used on another reading.");
       setState("claimed");
